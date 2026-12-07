@@ -72,7 +72,9 @@ A project (usually a repository) says what it needs in `.varve/mcp.json`:
 - `connection`: the connection's name in Varve, or its id.
 - `databases`: the databases the client may use; leave it out for any.
 - `read`: statements that only read (`SELECT`, `WITH` without writes, `EXPLAIN`, `SHOW`). `allow` (the default), `confirm` or `deny`.
-- `write`: everything else (`INSERT`, `UPDATE`, `DELETE`, structure changes). `allow`, `confirm` or `deny` (the default).
+- `write`: everything else (`INSERT`, `UPDATE`, `DELETE`, structure changes, and `SET`, `USE` and `RESET`, which change the session). `allow`, `confirm` or `deny` (the default).
+
+`databases` picks the database the session opens in. On MySQL and MariaDB a statement can still name another database (`other.table`); give the account only the grants it needs where that matters.
 
 The project's own MCP configuration starts the bridge with the project, so Varve knows where the client works. For Claude Code, a `.mcp.json` in the project:
 
@@ -90,9 +92,9 @@ A relative `--project` is taken from the folder the client starts the bridge in.
 
 - **The file grants nothing by itself.** The client can edit it, so the first query (and the first after any change to the file) shows the policy in Varve's window, and only your **Approve** counts. The approval is bound to the folder, the file's SHA-256 and the connection ids the names resolved to: renaming a connection, or giving its name to another one, asks again. Settings lists approved projects with a **Revoke** button.
 - **A policy cannot loosen a connection.** Writes to a read-only connection are refused, and writes to a production connection always ask, whatever the file says.
-- **Reads run on a read-only session.** The statement classifier picks the path; the session (`default_transaction_read_only` on PostgreSQL, the read-only guards of the drivers) refuses writes that look like reads, such as `nextval` or a writable CTE. A function that writes through `SECURITY DEFINER` code cannot be seen from the statement text: for full certainty, give the connection a database role that can only read.
+- **Reads run on a read-only session.** The statement classifier picks the path; the session (`default_transaction_read_only` on PostgreSQL, the read-only guards of the drivers) refuses writes that look like reads, such as `nextval` or a writable CTE. Read-only mode stops writes to tables, not every side effect: functions such as `pg_terminate_backend`, `pg_cancel_backend` or `dblink`, and procedures that write through their own connection, still run if the account may call them. For full certainty, give the connection a database role that can only read.
 - **Confirmations come from the window only.** `run_query` has no argument that confirms. `confirm` shows the exact SQL in Varve's window; on production you type the connection name. Destructive statements on a connection that confirms them ask too, also when the policy says `allow`. No answer within 10 minutes is a no.
-- **Nothing stays open.** A transaction a call leaves open is rolled back (commit inside the same call). Statements are cancelled after `timeoutSeconds` (default 60, at most 600). Results are cut at `maxRows` rows (default 100, at most 1000) and values at 2000 characters.
+- **Nothing stays open.** After every call, also a failed one, an open transaction is rolled back (commit inside the same call). Calls on one session run one at a time. Statements are cancelled after `timeoutSeconds` (default 60, at most 600) and their session is closed. Sessions are per project, connection, database and mode, and close after ten idle minutes and when the server stops. Results are cut at `maxRows` rows (default 100, at most 1000) and values at 2000 characters.
 - **Passwords still never pass through MCP.** A query needs the password saved in Varve; without it the call says so and you connect once in Varve.
 
 Redis connections are not supported by `run_query` yet.

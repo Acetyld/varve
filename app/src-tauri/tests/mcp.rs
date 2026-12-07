@@ -1676,3 +1676,102 @@ async fn writes_wait_for_the_window() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev database matrix (profile latest)"]
+async fn a_failed_or_slow_call_leaves_nothing_open() -> TestResult {
+    let f = fixture("q-cleanup")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Dev", "development")?;
+    f.admin_sql(
+        &id,
+        "DROP TABLE IF EXISTS mcp_clean; CREATE TABLE mcp_clean (n int);",
+    )
+    .await?;
+    let project = f.project(
+        "dev",
+        &json!({ "connections": [{ "connection": "Dev", "read": "allow", "write": "allow" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+    f.answer(&[true])?;
+    let count = json!({ "connection": "Dev", "sql": "SELECT count(*) FROM mcp_clean" });
+
+    // An error inside BEGIN: the aborted transaction is rolled back, and the
+    // next call on the same session works.
+    fails(
+        &c,
+        "run_query",
+        json!({ "connection": "Dev", "sql": "BEGIN; INSERT INTO mcp_clean VALUES (1); SELECT 1/0" }),
+    )
+    .await?;
+    ok(
+        &c,
+        "run_query",
+        json!({ "connection": "Dev", "sql": "INSERT INTO mcp_clean VALUES (2)" }),
+    )
+    .await?;
+    assert_eq!(
+        ok(&c, "run_query", count.clone()).await?["results"][0]["rows"],
+        json!([["1"]])
+    );
+
+    // A timeout cancels the statement and closes its session; the next
+    // call opens a new one.
+    let slow = fails(
+        &c,
+        "run_query",
+        json!({ "connection": "Dev", "sql": "SELECT pg_sleep(5)", "timeoutSeconds": 1 }),
+    )
+    .await?;
+    assert!(slow.contains("longer than 1 seconds"), "{slow}");
+    assert_eq!(
+        ok(&c, "run_query", count).await?["results"][0]["rows"],
+        json!([["1"]])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev database matrix (profile latest)"]
+async fn the_window_sees_destructive_statements_and_session_changes_count_as_writes() -> TestResult
+{
+    let f = fixture("q-destructive")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Prod", "production")?;
+    f.admin_sql(
+        &id,
+        "DROP TABLE IF EXISTS mcp_drop; CREATE TABLE mcp_drop (n int);",
+    )
+    .await?;
+    let project = f.project(
+        "p",
+        &json!({ "connections": [{ "connection": "Prod", "write": "confirm" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+
+    f.answer(&[true, false])?;
+    fails(
+        &c,
+        "run_query",
+        json!({ "connection": "Prod", "sql": "DROP TABLE mcp_drop" }),
+    )
+    .await?;
+    let asked = f.asked()?;
+    let Some(Prompt::Statement { destructive, .. }) = asked.last() else {
+        return Err("the drop was not shown in the window".into());
+    };
+    assert_eq!(destructive, &vec!["Drop".to_string()]);
+
+    // SET follows the write rule: it is confirmed, not run as a read.
+    f.answer(&[false])?;
+    fails(
+        &c,
+        "run_query",
+        json!({ "connection": "Prod", "sql": "SET search_path = other" }),
+    )
+    .await?;
+    assert!(matches!(f.asked()?.last(), Some(Prompt::Statement { .. })));
+    Ok(())
+}

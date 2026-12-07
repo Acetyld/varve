@@ -25,13 +25,15 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, schemars, tool, tool_router};
 use serde::{Deserialize, Serialize};
 use varve_core::Engine;
-use varve_driver::{Dialect, ExecOutput, StatementResult, Value, classify, read_only_violation};
+use varve_driver::{
+    Dialect, ExecOutput, StatementKind, StatementResult, Value, classify, read_only_violation,
+};
 use varve_records::{ConnectionProfile, Environment};
 
 use super::policy::{self, Access, Grant, PROJECT_HEADER, ProjectPolicy, Rule};
 use super::prompts::Prompt;
 use super::tools::{VarveTools, failure, outcome};
-use crate::commands::{CmdError, run_blocking};
+use crate::commands::{CmdError, Services, run_blocking};
 use crate::sessions::SessionError;
 
 /// HTTP header with the name of the MCP client behind the stdio bridge.
@@ -47,18 +49,21 @@ const MAX_CELL_CHARS: usize = 2_000;
 const DEFAULT_TIMEOUT_S: u64 = 60;
 /// Longest a call may ask for.
 const MAX_TIMEOUT_S: u64 = 600;
-/// An MCP session unused this long is closed at the next call.
+/// An MCP session unused this long is closed by the server's sweep.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Sessions the query tools opened, shared by every MCP client of the
 /// server: one per connection, database and mode.
 #[derive(Debug, Default)]
 pub struct McpSessions {
-    open: tokio::sync::Mutex<HashMap<SessionKey, (String, Instant)>>,
+    open: tokio::sync::Mutex<HashMap<SessionKey, Arc<Slot>>>,
 }
 
+/// One session per project, connection, database and mode: no session
+/// state crosses projects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SessionKey {
+    project: String,
     connection_id: String,
     database: Option<String>,
     read_only: bool,
@@ -238,13 +243,22 @@ impl VarveTools {
                 });
             }
         };
-        // A read changes nothing and leaves read-only mode alone. It still
-        // runs on a read-only session: the classifier picks the path, the
-        // session and the server enforce it.
+        // A read changes nothing, leaves read-only mode alone and sets no
+        // session state (`SET`, `USE`, `RESET` follow the write rule, so they
+        // cannot switch databases or roles quietly). It still runs on a
+        // read-only session: the classifier picks the path, the session and
+        // the server enforce it.
         let kinds = classify(&p.sql, dialect);
         let read = !kinds.is_empty()
-            && kinds.iter().all(|kind| !kind.writes())
+            && kinds
+                .iter()
+                .all(|kind| !kind.writes() && *kind != StatementKind::Session)
             && read_only_violation(&p.sql, dialect).is_none();
+        let destructive: Vec<String> = kinds
+            .iter()
+            .filter(|kind| kind.is_destructive())
+            .map(|kind| format!("{kind:?}"))
+            .collect();
         let access = if read { rule.read } else { rule.write };
         let reason = if read { "read" } else { "write" };
         if access == Access::Deny {
@@ -269,7 +283,7 @@ impl VarveTools {
         let mut confirmed = false;
         if access == Access::Confirm {
             let why = format!("The project policy asks you to confirm {reason}s.");
-            if !self.host.ask(statement(Vec::new(), &why)).await {
+            if !self.host.ask(statement(destructive.clone(), &why)).await {
                 return Err(declined());
             }
             confirmed = true;
@@ -281,38 +295,44 @@ impl VarveTools {
                 .clamp(1, MAX_TIMEOUT_S),
         );
         let key = SessionKey {
+            project: grant.policy.project.clone(),
             connection_id: profile.id.clone(),
             database: database.clone(),
             read_only: read,
         };
-        let session_id = self.session(&profile, &key).await?;
+        let slot = self.slot(&profile, &key).await?;
+        // One call at a time per session, from the statement to the
+        // rollback: another call cannot run inside this one's transaction.
+        let _busy = slot.busy.lock().await;
         let mut run = self
-            .execute(&session_id, &p.sql, confirmed, max_rows, timeout)
+            .execute(&slot.id, &p.sql, confirmed, max_rows, timeout)
             .await;
-        if let Err(CmdError::Session {
+        if let Err(Failed::Cmd(CmdError::Session {
             error: SessionError::ConfirmationRequired { statements, .. },
-        }) = &run
+        })) = &run
         {
             let why = "It contains destructive statements, and the connection confirms those.";
-            if !self.host.ask(statement(statements.clone(), why)).await {
-                return Err(declined());
+            if self.host.ask(statement(statements.clone(), why)).await {
+                run = self
+                    .execute(&slot.id, &p.sql, true, max_rows, timeout)
+                    .await;
+            } else {
+                run = Err(Failed::Cmd(declined()));
             }
-            run = self
-                .execute(&session_id, &p.sql, true, max_rows, timeout)
-                .await;
         }
-        if matches!(
-            run,
-            Err(CmdError::Session {
-                error: SessionError::NotFound { .. }
-            })
-        ) {
-            // Closed meanwhile (the window reloaded): forget it; the
-            // client calls again.
-            self.sessions.open.lock().await.remove(&key);
+        // Always: a failed script inside `BEGIN` leaves an aborted
+        // transaction that holds its locks.
+        let (note, healthy) = match &run {
+            Err(Failed::TimedOut(_)) => (None, false),
+            Err(Failed::Cmd(CmdError::Session {
+                error: SessionError::NotFound { .. },
+            })) => (None, false),
+            _ => self.roll_back_open(&slot.id).await,
+        };
+        if !healthy {
+            self.sessions.discard(&self.services, &key, &slot.id).await;
         }
-        let output = run?;
-        let note = self.roll_back_open(&session_id).await;
+        let output = run.map_err(Failed::into_error)?;
         Ok(QueryView {
             connection: profile.name.clone(),
             database: database.or(profile.database),
@@ -329,32 +349,18 @@ impl VarveTools {
         })
     }
 
-    /// The open session for `key`, opening one when needed. Closes
-    /// sessions that were idle too long.
-    async fn session(
+    /// The session for `key`, opening one when needed.
+    async fn slot(
         &self,
         profile: &ConnectionProfile,
         key: &SessionKey,
-    ) -> Result<String, CmdError> {
+    ) -> Result<Arc<Slot>, CmdError> {
         let mut open = self.sessions.open.lock().await;
-        let now = Instant::now();
-        let idle: Vec<SessionKey> = open
-            .iter()
-            .filter(|(k, (_, used))| *k != key && now.duration_since(*used) > IDLE)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for stale in idle {
-            if let Some((id, _)) = open.remove(&stale)
-                && let Err(error) = self.services.close_session(&id).await
-            {
-                tracing::debug!(%error, "closing an idle MCP session");
-            }
-        }
-        if let Some((id, used)) = open.get_mut(key)
-            && self.services.sessions.info(id).is_ok()
+        if let Some(slot) = open.get(key)
+            && self.services.sessions.info(&slot.id).is_ok()
         {
-            *used = now;
-            return Ok(id.clone());
+            slot.touch();
+            return Ok(Arc::clone(slot));
         }
         let mut profile = profile.clone();
         if let Some(database) = &key.database {
@@ -376,8 +382,9 @@ impl VarveTools {
                 },
                 other => other,
             })?;
-        open.insert(key.clone(), (info.id.clone(), now));
-        Ok(info.id)
+        let slot = Arc::new(Slot::new(info.id));
+        open.insert(key.clone(), Arc::clone(&slot));
+        Ok(slot)
     }
 
     async fn execute(
@@ -387,7 +394,7 @@ impl VarveTools {
         confirmed: bool,
         max_rows: usize,
         timeout: Duration,
-    ) -> Result<ExecOutput, CmdError> {
+    ) -> Result<ExecOutput, Failed> {
         match tokio::time::timeout(
             timeout,
             self.services
@@ -395,32 +402,139 @@ impl VarveTools {
         )
         .await
         {
-            Ok(result) => result,
+            Ok(result) => result.map_err(Failed::Cmd),
             Err(_) => {
                 if let Err(error) = self.services.cancel(session_id).await {
                     tracing::debug!(%error, "cancelling an MCP statement after its timeout");
                 }
-                Err(CmdError::Invalid {
-                    message: format!(
-                        "The statement ran longer than {} seconds and was cancelled.",
-                        timeout.as_secs()
-                    ),
-                })
+                Err(Failed::TimedOut(timeout))
             }
         }
     }
 
-    /// Rolls back a transaction the statement left open; says so.
-    async fn roll_back_open(&self, session_id: &str) -> Option<String> {
-        if self.services.sessions.in_transaction_now(session_id).await != Some(true) {
-            return None;
-        }
-        Some(
-            match self.services.execute(session_id, "ROLLBACK", true, Some(1)).await {
-                Ok(_) => "The statement left a transaction open; it was rolled back. Commit inside the same call.".into(),
-                Err(error) => format!("The statement left a transaction open and the rollback failed: {error}"),
+    /// Rolls back a transaction the call left open. Returns a note for the
+    /// client, and whether the session can be used again.
+    async fn roll_back_open(&self, session_id: &str) -> (Option<String>, bool) {
+        match self.services.sessions.in_transaction_now(session_id).await {
+            Some(false) => (None, true),
+            state => match self
+                .services
+                .execute(session_id, "ROLLBACK", true, Some(1))
+                .await
+            {
+                Ok(_) if state == Some(true) => (
+                    Some("The call left a transaction open; it was rolled back. Commit inside the same call.".into()),
+                    true,
+                ),
+                Ok(_) => (None, true),
+                Err(error) => {
+                    tracing::warn!(%error, "rolling back after an MCP call failed; closing its session");
+                    (None, false)
+                }
             },
-        )
+        }
+    }
+}
+
+/// How a statement run failed.
+enum Failed {
+    /// The command failed.
+    Cmd(CmdError),
+    /// It ran too long and was cancelled.
+    TimedOut(Duration),
+}
+
+impl Failed {
+    fn into_error(self) -> CmdError {
+        match self {
+            Failed::Cmd(error) => error,
+            Failed::TimedOut(timeout) => CmdError::Invalid {
+                message: format!(
+                    "The statement ran longer than {} seconds and was cancelled; its session was closed, which rolled back what it had not committed.",
+                    timeout.as_secs()
+                ),
+            },
+        }
+    }
+}
+
+/// An open MCP session.
+#[derive(Debug)]
+struct Slot {
+    id: String,
+    used: std::sync::Mutex<Instant>,
+    busy: tokio::sync::Mutex<()>,
+}
+
+impl Slot {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            used: std::sync::Mutex::new(Instant::now()),
+            busy: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn touch(&self) {
+        if let Ok(mut used) = self.used.lock() {
+            *used = Instant::now();
+        }
+    }
+
+    fn idle_for(&self, now: Instant) -> Duration {
+        self.used
+            .lock()
+            .map_or(Duration::ZERO, |used| now.duration_since(*used))
+    }
+}
+
+impl McpSessions {
+    /// Closes the session of `key` when it is still `id`.
+    async fn discard(&self, services: &Services, key: &SessionKey, id: &str) {
+        {
+            let mut open = self.open.lock().await;
+            if open.get(key).is_some_and(|slot| slot.id == id) {
+                open.remove(key);
+            }
+        }
+        if let Err(error) = services.close_session(id).await {
+            tracing::debug!(%error, "closing an MCP session");
+        }
+    }
+
+    /// Closes sessions unused for ten minutes and not running anything.
+    pub async fn close_idle(&self, services: &Services) {
+        let now = Instant::now();
+        let stale: Vec<Arc<Slot>> = {
+            let mut open = self.open.lock().await;
+            let keys: Vec<SessionKey> = open
+                .iter()
+                .filter(|(_, slot)| slot.idle_for(now) > IDLE && slot.busy.try_lock().is_ok())
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter().filter_map(|key| open.remove(key)).collect()
+        };
+        for slot in stale {
+            if let Err(error) = services.close_session(&slot.id).await {
+                tracing::debug!(%error, "closing an idle MCP session");
+            }
+        }
+    }
+
+    /// Closes every session (the server stops).
+    pub async fn close_all(&self, services: &Services) {
+        let all: Vec<Arc<Slot>> = self
+            .open
+            .lock()
+            .await
+            .drain()
+            .map(|(_, slot)| slot)
+            .collect();
+        for slot in all {
+            if let Err(error) = services.close_session(&slot.id).await {
+                tracing::debug!(%error, "closing an MCP session");
+            }
+        }
     }
 }
 

@@ -119,8 +119,27 @@ pub async fn start(
         .enforce_origin_validation()
         .with_max_request_body_bytes(MAX_BODY_BYTES)
         .with_cancellation_token(cancel.child_token());
-    // Query sessions are shared by every client and closed with the server.
+    // Query sessions are shared by every client: idle ones are closed every
+    // minute, and all of them when the server stops.
     let sessions = Arc::new(super::query::McpSessions::default());
+    {
+        let sessions = Arc::clone(&sessions);
+        let services = Arc::clone(&services);
+        let cancel = cancel.child_token();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        sessions.close_all(&services).await;
+                        break;
+                    }
+                    () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+                        sessions.close_idle(&services).await;
+                    }
+                }
+            }
+        });
+    }
     let mcp: Mcp = StreamableHttpService::new(
         move || {
             Ok(VarveTools::with_sessions(
