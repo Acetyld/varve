@@ -65,21 +65,6 @@ pub enum Prompt {
 }
 
 impl Prompt {
-    /// The field the user fills in, and the answer that counts as yes.
-    /// A production statement needs the connection name typed; everything
-    /// else is a yes/no box that must be ticked.
-    fn answer_field(&self) -> (&'static str, Expected<'_>) {
-        match self {
-            Prompt::Statement {
-                environment: Environment::Production,
-                connection_name,
-                ..
-            } => ("connection", Expected::Text(connection_name)),
-            Prompt::Statement { .. } => ("run", Expected::Yes),
-            Prompt::Project { .. } => ("approve", Expected::Yes),
-        }
-    }
-
     /// The text shown above the form.
     #[must_use]
     pub fn message(&self) -> String {
@@ -133,52 +118,25 @@ impl Prompt {
                 }
                 text.push_str(&format!("\n{sql}\n"));
                 if *environment == Environment::Production {
-                    text.push_str(&format!(
-                        "\nThis is production: type {connection_name} to run it."
-                    ));
+                    text.push_str("\nThis is production.");
                 }
                 text
             }
         }
     }
 
-    fn schema(&self) -> Result<ElicitationSchema, CmdError> {
-        let (field, expected) = self.answer_field();
-        let schema = match expected {
-            Expected::Text(name) => {
-                ElicitationSchema::builder().required_string_property(field, |s| {
-                    s.title("Connection name")
-                        .description(format!("Type {name} to run the statement"))
-                })
-            }
-            Expected::Yes => ElicitationSchema::builder().required_bool(field),
-        };
-        schema.build().map_err(|error| CmdError::Internal {
-            message: format!("Could not build the question: {error}"),
-        })
-    }
-
-    /// Whether `content` (what the user sent back) says yes.
-    #[must_use]
-    pub fn accepted_by(&self, content: Option<&serde_json::Value>) -> bool {
-        let (field, expected) = self.answer_field();
-        let Some(value) = content.and_then(|c| c.get(field)) else {
-            return false;
-        };
-        match expected {
-            Expected::Text(name) => value.as_str().is_some_and(|typed| typed.trim() == name),
-            Expected::Yes => value.as_bool() == Some(true),
-        }
+    /// The form has no fields: Accept or Decline is the whole answer.
+    fn schema() -> Result<ElicitationSchema, CmdError> {
+        ElicitationSchema::builder()
+            .build()
+            .map_err(|error| CmdError::Internal {
+                message: format!("Could not build the question: {error}"),
+            })
     }
 }
 
-enum Expected<'a> {
-    Text(&'a str),
-    Yes,
-}
-
-/// Asks the person behind `peer` and waits: `Ok(true)` only for an accepted
-/// form that says yes.
+/// Asks the person behind `peer` and waits: `Ok(true)` only when they
+/// accept. Decline, cancel and no answer in time are a no.
 ///
 /// # Errors
 /// The client cannot show forms (no form elicitation), or the question
@@ -198,7 +156,7 @@ pub async fn ask_user(peer: &Peer<RoleServer>, prompt: &Prompt) -> Result<bool, 
             ElicitRequestParams::FormElicitationParams {
                 meta: None,
                 message: prompt.message(),
-                requested_schema: prompt.schema()?,
+                requested_schema: Prompt::schema()?,
             },
             Some(ANSWER_TIMEOUT),
         )
@@ -206,7 +164,7 @@ pub async fn ask_user(peer: &Peer<RoleServer>, prompt: &Prompt) -> Result<bool, 
         .map_err(|error| CmdError::Invalid {
             message: format!("Could not ask you in the chat: {error}"),
         })?;
-    Ok(answer.action == ElicitationAction::Accept && prompt.accepted_by(answer.content.as_ref()))
+    Ok(answer.action == ElicitationAction::Accept)
 }
 
 fn environment_label(environment: Environment) -> &'static str {
@@ -228,8 +186,6 @@ fn access_label(access: Access) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn statement(environment: Environment) -> Prompt {
@@ -245,22 +201,19 @@ mod tests {
     }
 
     #[test]
-    fn production_needs_the_name_typed() {
-        let prompt = statement(Environment::Production);
-        assert!(prompt.accepted_by(Some(&json!({ "connection": "Shop" }))));
-        assert!(prompt.accepted_by(Some(&json!({ "connection": " Shop " }))));
-        assert!(!prompt.accepted_by(Some(&json!({ "connection": "shop" }))));
-        assert!(!prompt.accepted_by(Some(&json!({ "run": true }))));
-        assert!(!prompt.accepted_by(None));
-        assert!(prompt.message().contains("type Shop to run it"));
-    }
-
-    #[test]
-    fn elsewhere_the_box_must_be_ticked() {
-        let prompt = statement(Environment::Development);
-        assert!(prompt.accepted_by(Some(&json!({ "run": true }))));
-        assert!(!prompt.accepted_by(Some(&json!({ "run": false }))));
-        assert!(!prompt.accepted_by(Some(&json!({ "run": "true" }))));
+    fn the_form_is_only_accept_or_decline() -> Result<(), CmdError> {
+        let schema = serde_json::to_value(Prompt::schema()?).unwrap_or_default();
+        assert!(
+            schema["properties"]
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        );
+        assert!(
+            statement(Environment::Production)
+                .message()
+                .ends_with("This is production.")
+        );
+        Ok(())
     }
 
     #[test]

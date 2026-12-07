@@ -1356,11 +1356,7 @@ impl rmcp::ClientHandler for ChatClient {
         request: rmcp::model::ElicitRequestParams,
         _context: rmcp::service::RequestContext<RoleClient>,
     ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
-        let rmcp::model::ElicitRequestParams::FormElicitationParams {
-            message,
-            requested_schema,
-            ..
-        } = request
+        let rmcp::model::ElicitRequestParams::FormElicitationParams { message, .. } = request
         else {
             return Ok(rmcp::model::ElicitResult::new(
                 rmcp::model::ElicitationAction::Decline,
@@ -1381,28 +1377,9 @@ impl rmcp::ClientHandler for ChatClient {
                 rmcp::model::ElicitationAction::Decline,
             ));
         }
-        // Fill in every field the form asks for: ticks for boxes, and the
-        // connection name the message asks to type.
-        let schema = serde_json::to_value(&requested_schema).unwrap_or_default();
-        let mut content = serde_json::Map::new();
-        if let Some(properties) = schema["properties"].as_object() {
-            for (name, property) in properties {
-                let value = if property["type"] == "boolean" {
-                    json!(true)
-                } else {
-                    let typed = message
-                        .rsplit_once("type ")
-                        .and_then(|(_, rest)| rest.strip_suffix(" to run it."))
-                        .unwrap_or_default();
-                    json!(typed)
-                };
-                content.insert(name.clone(), value);
-            }
-        }
-        Ok(
-            rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
-                .with_content(Value::Object(content)),
-        )
+        Ok(rmcp::model::ElicitResult::new(
+            rmcp::model::ElicitationAction::Accept,
+        ))
     }
 }
 
@@ -1719,7 +1696,7 @@ async fn writes_wait_for_the_window() -> TestResult {
         .ok_or("the statement was not confirmed in the chat")?;
     assert!(last.contains("INSERT INTO mcp_write VALUES (7)"), "{last}");
     assert!(last.contains("(PRODUCTION)"), "{last}");
-    assert!(last.contains("type Prod to run it"), "{last}");
+    assert!(last.contains("This is production."), "{last}");
 
     // A transaction left open is rolled back.
     f.answer(&[true])?;
@@ -1868,41 +1845,5 @@ async fn a_client_that_cannot_ask_gets_no_approval() -> TestResult {
     let refused = fails(&mute, "get_project_access", json!({})).await?;
     assert!(refused.contains("cannot ask you"), "{refused}");
     assert!(mcp::policy::list_grants(&f.services.store)?.is_empty());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the dev database matrix (profile latest)"]
-async fn production_needs_the_exact_name_typed() -> TestResult {
-    let f = fixture("q-typed")?;
-    f.allow_queries()?;
-    let id = f.pg_connection("Prod", "production")?;
-    f.admin_sql(
-        &id,
-        "DROP TABLE IF EXISTS mcp_typed; CREATE TABLE mcp_typed (n int);",
-    )
-    .await?;
-    let project = f.project(
-        "p",
-        &json!({ "connections": [{ "connection": "Prod", "write": "confirm" }] }),
-    )?;
-    let (running, token) = f.serve().await?;
-    let c = f.project_client(&running.url(), &token, &project).await?;
-    f.answer(&[true])?;
-    ok(&c, "get_project_access", json!({})).await?;
-
-    // An accepted form with the wrong name is a no.
-    let schema_answer = rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
-        .with_content(json!({ "connection": "prod" }));
-    let prompt = mcp::ask::Prompt::Statement {
-        project: "p".into(),
-        connection_name: "Prod".into(),
-        environment: varve_records::Environment::Production,
-        database: None,
-        sql: "INSERT INTO mcp_typed VALUES (1)".into(),
-        reason: "r".into(),
-        destructive: vec![],
-    };
-    assert!(!prompt.accepted_by(schema_answer.content.as_ref()));
     Ok(())
 }
