@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use varve_records::Environment;
 
@@ -22,7 +22,7 @@ pub const PROMPT_EVENT: &str = "varve://mcp-prompt";
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// What the user is asked.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
     /// Approve a project's policy.
@@ -58,7 +58,7 @@ pub enum Prompt {
 }
 
 /// A question waiting for its answer.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingPrompt {
     /// Id the answer names.

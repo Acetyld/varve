@@ -6,8 +6,8 @@ import { onBeforeRouteLeave } from 'vue-router';
 import { fetchActivitySettings, saveActivitySettings } from '../api/activity';
 import type { TextLevel } from '../api/activity';
 import { presentError, toCmdError } from '../api/errors';
-import { claudeHttpCommand, claudeStdioCommand, fetchMcpStatus, rotateMcpToken, saveMcpSettings } from '../api/mcp';
-import type { McpSettings, McpStatus } from '../api/mcp';
+import { claudeHttpCommand, claudeStdioCommand, fetchMcpGrants, fetchMcpStatus, revokeMcpGrant, rotateMcpToken, saveMcpSettings } from '../api/mcp';
+import type { McpAccess, McpGrant, McpSettings, McpStatus } from '../api/mcp';
 import { fetchSecretSettings, forgetCachedSecrets, saveSecretSettings } from '../api/secrets';
 import ExtensionSlot from '../components/ExtensionSlot.vue';
 import FormField from '../components/common/FormField.vue';
@@ -313,12 +313,42 @@ async function applyMcp(settings: McpSettings, fromPortField: boolean): Promise<
 function toggleMcp(): void {
   if (!mcp.status) return;
   // The stored port: a port typed but not applied stays in the field.
-  void applyMcp({ enabled: !mcp.status.settings.enabled, port: mcp.status.settings.port }, false);
+  void applyMcp({ ...mcp.status.settings, enabled: !mcp.status.settings.enabled }, false);
+}
+
+function toggleMcpQueries(): void {
+  if (!mcp.status) return;
+  void applyMcp({ ...mcp.status.settings, queries: !mcp.status.settings.queries }, false);
+}
+
+// Projects whose query policy the user approved (app/src-tauri/src/mcp/policy.rs).
+const grants = ref<McpGrant[]>([]);
+const ACCESS_LABEL: Record<McpAccess, string> = { allow: 'allowed', confirm: 'confirm', deny: 'refused' };
+
+async function loadGrants(): Promise<void> {
+  try {
+    grants.value = await fetchMcpGrants();
+  } catch (error: unknown) {
+    toasts.pushError(error, 'Could not load the approved projects');
+  }
+}
+
+onMounted(loadGrants);
+
+async function revokeGrant(project: string): Promise<void> {
+  try {
+    await revokeMcpGrant(project);
+    toasts.push('success', 'Approval withdrawn.', 'The project asks again at its next query.');
+  } catch (error: unknown) {
+    toasts.pushError(error, 'Could not withdraw the approval');
+  } finally {
+    await loadGrants();
+  }
 }
 
 function saveMcpPort(): void {
   if (!mcp.status || mcpPortError.value) return;
-  void applyMcp({ enabled: mcp.status.settings.enabled, port: Number(mcp.port.trim()) }, true);
+  void applyMcp({ ...mcp.status.settings, port: Number(mcp.port.trim()) }, true);
 }
 
 async function rotateMcp(): Promise<void> {
@@ -355,6 +385,7 @@ async function copyCommand(command: string): Promise<void> {
 watch(useExternalChanges().settingsRevision, () => {
   void reloadChangedElsewhere();
   void loadSecrets();
+  void loadGrants();
 });
 
 async function forgetSecrets(): Promise<void> {
@@ -755,6 +786,56 @@ async function forgetSecrets(): Promise<void> {
             New token…
           </button>
         </div>
+        <div class="switch-row">
+          <button
+            type="button"
+            role="switch"
+            class="switch"
+            :aria-checked="mcp.status.settings.queries"
+            :aria-labelledby="`${uid}-mcp-queries`"
+            :aria-describedby="`${uid}-mcp-queries-help`"
+            :disabled="mcp.busy"
+            @click="toggleMcpQueries"
+          />
+          <span
+            :id="`${uid}-mcp-queries`"
+            class="choice-title"
+          >Let MCP clients run queries</span>
+        </div>
+        <p
+          :id="`${uid}-mcp-queries-help`"
+          class="muted"
+        >
+          Only for a project whose <span class="mono">.varve/mcp.json</span> you approved, started with
+          <span class="mono">varve mcp --project &lt;folder&gt;</span>. Reads run read-only; writes follow the
+          policy and production writes always ask you here first.
+        </p>
+        <ul
+          v-if="grants.length"
+          class="grants"
+          aria-label="Approved projects"
+        >
+          <li
+            v-for="grant in grants"
+            :key="grant.project"
+          >
+            <div class="grant-text">
+              <span class="mono">{{ grant.project }}</span>
+              <span
+                v-for="rule in grant.rules"
+                :key="rule.connectionId"
+                class="muted"
+              >{{ rule.connectionName }}: reads {{ ACCESS_LABEL[rule.read] }}, writes {{ ACCESS_LABEL[rule.write] }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn"
+              @click="revokeGrant(grant.project)"
+            >
+              Revoke
+            </button>
+          </li>
+        </ul>
       </template>
     </section>
 
@@ -763,6 +844,29 @@ async function forgetSecrets(): Promise<void> {
 </template>
 
 <style scoped>
+.grants {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grants li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.grant-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .settings {
   display: flex;
   flex-direction: column;

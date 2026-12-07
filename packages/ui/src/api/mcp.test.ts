@@ -2,7 +2,7 @@ import { claudeHttpCommand, claudeStdioCommand, shellQuote } from './mcp';
 import type { McpStatus } from './mcp';
 
 const status = (overrides: Partial<McpStatus> = {}): McpStatus => ({
-  settings: { enabled: true, port: 7465 },
+  settings: { enabled: true, port: 7465, queries: false },
   url: 'http://127.0.0.1:7465/mcp',
   error: null,
   tokenFile: '/Users/me/Library/Application Support/Varve/mcp-token',

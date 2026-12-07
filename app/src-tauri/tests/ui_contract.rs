@@ -105,6 +105,8 @@ fn roundtrip(name: &str, v: J) -> Result<J, String> {
         "UpdateInfo" => rt::<UpdateInfo>(v),
         "McpSettings" => rt::<McpSettings>(v),
         "McpStatus" => rt::<McpStatus>(v),
+        "Vec<Grant>" => rt::<Vec<varve_app::mcp::policy::Grant>>(v),
+        "Vec<PendingPrompt>" => rt::<Vec<varve_app::mcp::prompts::PendingPrompt>>(v),
         "UpdateCheck" => rt::<UpdateCheck>(v),
         "UpdateProgress" => rt::<UpdateProgress>(v),
         "ObjectDetails" => rt::<ObjectDetails>(v),
