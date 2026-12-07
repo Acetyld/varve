@@ -36,6 +36,10 @@ type Remote = RunningService<RoleClient, ()>;
 /// The stdio side of the bridge.
 pub struct Bridge {
     dir: PathBuf,
+    /// The project folder sent with every request (`--project`).
+    project: Option<String>,
+    /// The MCP client's name, from its handshake.
+    client: std::sync::Mutex<Option<String>>,
     remote: Mutex<Option<Remote>>,
 }
 
@@ -43,10 +47,51 @@ impl Bridge {
     /// A bridge to the app whose data directory is `dir`.
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
+        Self::for_project(dir, None)
+    }
+
+    /// A bridge that tells the app it works in `project` (an absolute
+    /// folder), so the project's approved query policy applies.
+    #[must_use]
+    pub fn for_project(dir: PathBuf, project: Option<String>) -> Self {
         Self {
             dir,
+            project,
+            client: std::sync::Mutex::new(None),
             remote: Mutex::new(None),
         }
+    }
+
+    /// Remembers the client's name from a request's context.
+    fn note_client(&self, context: &RequestContext<RoleServer>) {
+        if let Some(info) = context.peer.peer_info()
+            && let Ok(mut client) = self.client.lock()
+        {
+            *client = Some(info.client_info.name.clone());
+        }
+    }
+
+    /// Headers the app reads: the project and the client's name.
+    fn headers(
+        &self,
+    ) -> std::collections::HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue> {
+        use reqwest::header::{HeaderName, HeaderValue};
+        let mut headers = std::collections::HashMap::new();
+        if let Some(project) = &self.project
+            && let Ok(value) = HeaderValue::from_bytes(project.as_bytes())
+        {
+            headers.insert(
+                HeaderName::from_static(super::policy::PROJECT_HEADER),
+                value,
+            );
+        }
+        let client = self.client.lock().ok().and_then(|c| c.clone());
+        if let Some(client) = client
+            && let Ok(value) = HeaderValue::from_str(&client)
+        {
+            headers.insert(HeaderName::from_static(super::query::CLIENT_HEADER), value);
+        }
+        headers
     }
 
     /// Runs `f` against the app's server, connecting first when needed;
@@ -66,7 +111,7 @@ impl Bridge {
         loop {
             attempt += 1;
             if remote.as_ref().is_none_or(RunningService::is_closed) {
-                *remote = Some(connect(&self.dir).await?);
+                *remote = Some(connect(&self.dir, self.headers()).await?);
             }
             let Some(peer) = remote.as_ref().map(|running| running.peer().clone()) else {
                 return Err(ErrorData::internal_error(NOT_RUNNING, None));
@@ -102,7 +147,10 @@ impl Bridge {
 
 /// Connects to the server named in [`ENDPOINT_FILE`] with the token, once
 /// the server proved it is Varve.
-async fn connect(dir: &Path) -> Result<Remote, ErrorData> {
+async fn connect(
+    dir: &Path,
+    headers: std::collections::HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+) -> Result<Remote, ErrorData> {
     let not_running = || ErrorData::internal_error(NOT_RUNNING, None);
     let url = std::fs::read_to_string(dir.join(ENDPOINT_FILE)).map_err(|_| not_running())?;
     let url = url.trim().to_string();
@@ -112,7 +160,9 @@ async fn connect(dir: &Path) -> Result<Remote, ErrorData> {
     verify_identity(&client, &url, &token).await?;
     let transport = StreamableHttpClientTransport::with_client(
         client,
-        StreamableHttpClientTransportConfig::with_uri(url).auth_header(token),
+        StreamableHttpClientTransportConfig::with_uri(url)
+            .auth_header(token)
+            .custom_headers(headers),
     );
     ().serve(transport).await.map_err(|error| {
         tracing::debug!(%error, "could not connect to Varve's MCP server");
@@ -170,8 +220,9 @@ impl ServerHandler for Bridge {
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        self.note_client(&context);
         self.with_remote(true, |peer| {
             let request = request.clone();
             async move { peer.list_tools(request).await }
@@ -182,8 +233,9 @@ impl ServerHandler for Bridge {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        self.note_client(&context);
         self.with_remote(false, |peer| {
             let request = request.clone();
             async move { peer.call_tool(request).await }
@@ -202,7 +254,23 @@ where
     T: rmcp::transport::IntoTransport<RoleServer, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    let bridge = Bridge::new(dir);
+    serve_project(transport, dir, None).await
+}
+
+/// [`serve`] for a client that works in `project` (an absolute folder).
+///
+/// # Errors
+/// As [`serve`].
+pub async fn serve_project<T, E, A>(
+    transport: T,
+    dir: PathBuf,
+    project: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    T: rmcp::transport::IntoTransport<RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let bridge = Bridge::for_project(dir, project);
     let running = bridge.serve(transport).await?;
     running.waiting().await?;
     Ok(())
@@ -217,6 +285,40 @@ fn data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|base| base.join("Varve"))
 }
 
+/// `--project <folder>` (or `--project=<folder>`) from the arguments after
+/// `mcp`, as an absolute path: a relative one is taken from the current
+/// folder, which is the project when a client starts the bridge from the
+/// project's own `.mcp.json`.
+fn project_arg(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<Option<String>, String> {
+    let mut project = None;
+    while let Some(arg) = args.next() {
+        let arg = arg.to_string_lossy().into_owned();
+        let value = if arg == "--project" {
+            args.next()
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or("--project needs a folder")?
+        } else if let Some(value) = arg.strip_prefix("--project=") {
+            value.to_string()
+        } else {
+            return Err(format!(
+                "unknown argument {arg}; use `varve mcp [--project <folder>]`"
+            ));
+        };
+        let path = PathBuf::from(&value);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("cannot read the current folder: {e}"))?
+                .join(path)
+        };
+        project = Some(path.to_string_lossy().into_owned());
+    }
+    Ok(project)
+}
+
 /// Entry point of `varve mcp`. Logs go to stderr: stdout is the protocol.
 pub fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_env("VARVE_LOG")
@@ -225,6 +327,13 @@ pub fn main() -> ExitCode {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init();
+    let project = match project_arg(std::env::args_os().skip(2)) {
+        Ok(project) => project,
+        Err(message) => {
+            eprintln!("varve mcp: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Some(dir) = data_dir() else {
         eprintln!(
             "varve mcp: cannot find the data directory; set {}",
@@ -242,7 +351,11 @@ pub fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve(rmcp::transport::io::stdio_pipes(), dir)) {
+    match runtime.block_on(serve_project(
+        rmcp::transport::io::stdio_pipes(),
+        dir,
+        project,
+    )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("varve mcp: {error}");

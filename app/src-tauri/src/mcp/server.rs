@@ -119,8 +119,16 @@ pub async fn start(
         .enforce_origin_validation()
         .with_max_request_body_bytes(MAX_BODY_BYTES)
         .with_cancellation_token(cancel.child_token());
+    // Query sessions are shared by every client and closed with the server.
+    let sessions = Arc::new(super::query::McpSessions::default());
     let mcp: Mcp = StreamableHttpService::new(
-        move || Ok(VarveTools::new(Arc::clone(&services), Arc::clone(&host))),
+        move || {
+            Ok(VarveTools::with_sessions(
+                Arc::clone(&services),
+                Arc::clone(&host),
+                Arc::clone(&sessions),
+            ))
+        },
         Arc::default(),
         config,
     );

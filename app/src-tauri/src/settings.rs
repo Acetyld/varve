@@ -163,6 +163,8 @@ pub fn save_secrets(store: &Store, settings: &SecretSettings) -> Result<(), Stor
 const MCP_ENABLED_KEY: &str = "mcp.enabled";
 /// `core_meta` key of [`McpSettings::port`].
 const MCP_PORT_KEY: &str = "mcp.port";
+/// `core_meta` key of [`McpSettings::queries`].
+const MCP_QUERIES_KEY: &str = "mcp.queries";
 
 /// Port of the local MCP server unless the user picks another.
 pub const DEFAULT_MCP_PORT: u16 = 7465;
@@ -176,6 +178,11 @@ pub struct McpSettings {
     pub enabled: bool,
     /// TCP port on `127.0.0.1`.
     pub port: u16,
+    /// Let MCP clients run queries, on the connections a project policy the
+    /// user approved names (`crate::mcp::policy`). Off by default; only the
+    /// window changes it, no MCP tool can.
+    #[serde(default)]
+    pub queries: bool,
 }
 
 impl Default for McpSettings {
@@ -183,6 +190,7 @@ impl Default for McpSettings {
         Self {
             enabled: false,
             port: DEFAULT_MCP_PORT,
+            queries: false,
         }
     }
 }
@@ -198,7 +206,12 @@ pub fn load_mcp(store: &Store) -> Result<McpSettings, StoreError> {
         .and_then(|v| v.parse::<u16>().ok())
         .filter(|p| *p >= 1024)
         .unwrap_or(DEFAULT_MCP_PORT);
-    Ok(McpSettings { enabled, port })
+    let queries = meta_get(store, MCP_QUERIES_KEY)?.as_deref() == Some("true");
+    Ok(McpSettings {
+        enabled,
+        port,
+        queries,
+    })
 }
 
 /// Checks an MCP settings change from the UI.
@@ -219,9 +232,14 @@ pub fn validate_mcp(settings: &McpSettings) -> Result<(), String> {
 pub fn save_mcp(store: &Store, settings: &McpSettings) -> Result<(), StoreError> {
     let enabled = if settings.enabled { "true" } else { "false" };
     let port = settings.port.to_string();
+    let queries = if settings.queries { "true" } else { "false" };
     store.with_conn(|c| {
         let tx = c.unchecked_transaction()?;
-        for (key, value) in [(MCP_ENABLED_KEY, enabled), (MCP_PORT_KEY, port.as_str())] {
+        for (key, value) in [
+            (MCP_ENABLED_KEY, enabled),
+            (MCP_PORT_KEY, port.as_str()),
+            (MCP_QUERIES_KEY, queries),
+        ] {
             tx.execute(
                 "INSERT INTO core_meta (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -349,6 +367,7 @@ mod tests {
         let on = McpSettings {
             enabled: true,
             port: 9000,
+            queries: true,
         };
         save_mcp(&store, &on)?;
         assert_eq!(load_mcp(&store)?, on);
@@ -374,14 +393,16 @@ mod tests {
         assert!(
             validate_mcp(&McpSettings {
                 enabled: true,
-                port: 443
+                port: 443,
+                queries: false,
             })
             .is_err()
         );
         assert!(
             validate_mcp(&McpSettings {
                 enabled: true,
-                port: 1024
+                port: 1024,
+                queries: false,
             })
             .is_ok()
         );

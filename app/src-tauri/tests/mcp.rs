@@ -19,6 +19,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use varve_app::commands::{CmdError, Services};
+use varve_app::mcp::prompts::Prompt;
 use varve_app::mcp::server::{self, RunningServer};
 use varve_app::mcp::{self, McpController, McpHost, TokenCell};
 use varve_app::settings::McpSettings;
@@ -35,6 +36,11 @@ struct FakeHost {
     settings_changed: AtomicUsize,
     /// `None`: this build does not update itself.
     auto_check: Mutex<Option<bool>>,
+    /// What the user answers in the window: the next answers in order,
+    /// then no.
+    answers: Mutex<Vec<bool>>,
+    /// The questions the window was asked.
+    asked: Mutex<Vec<Prompt>>,
 }
 
 #[async_trait]
@@ -58,6 +64,17 @@ impl McpHost for FakeHost {
         }
         *current = Some(auto_check);
         Ok(())
+    }
+
+    async fn ask(&self, prompt: Prompt) -> bool {
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.push(prompt);
+        }
+        self.answers
+            .lock()
+            .ok()
+            .and_then(|mut answers| (!answers.is_empty()).then(|| answers.remove(0)))
+            .unwrap_or(false)
     }
 }
 
@@ -200,12 +217,14 @@ async fn lists_every_tool_with_hints() -> TestResult {
             "forget_cached_secrets",
             "get_connection",
             "get_folder",
+            "get_project_access",
             "get_saved_query",
             "get_settings",
             "get_workspace",
             "move_connection",
             "move_folder",
             "reorder",
+            "run_query",
             "update_connection",
             "update_folder",
             "update_saved_query",
@@ -889,7 +908,7 @@ async fn the_stdio_bridge_forwards_to_the_running_app() -> TestResult {
     });
     let client: Client = ().serve(client_side).await?;
 
-    assert_eq!(client.peer().list_all_tools().await?.len(), 20);
+    assert_eq!(client.peer().list_all_tools().await?.len(), 22);
     let folder = ok(&client, "create_folder", json!({ "name": "Via stdio" })).await?;
     assert_eq!(folder["name"], "Via stdio");
     assert_eq!(
@@ -943,6 +962,7 @@ async fn the_controller_starts_moves_rotates_and_stops() -> TestResult {
         .set_settings(McpSettings {
             enabled: true,
             port,
+            queries: false,
         })
         .await?;
     assert_eq!(on.error, None);
@@ -1005,6 +1025,7 @@ async fn the_controller_starts_moves_rotates_and_stops() -> TestResult {
         .set_settings(McpSettings {
             enabled: true,
             port: taken_port,
+            queries: false,
         })
         .await?;
     assert_eq!(busy.url, None);
@@ -1022,6 +1043,7 @@ async fn the_controller_starts_moves_rotates_and_stops() -> TestResult {
         .set_settings(McpSettings {
             enabled: false,
             port,
+            queries: false,
         })
         .await?;
     assert_eq!(stopped.url, None);
@@ -1033,6 +1055,7 @@ async fn the_controller_starts_moves_rotates_and_stops() -> TestResult {
         .set_settings(McpSettings {
             enabled: true,
             port: 80,
+            queries: false,
         })
         .await;
     assert!(matches!(low, Err(CmdError::Invalid { .. })));
@@ -1223,6 +1246,7 @@ async fn a_call_right_after_a_new_token_still_runs_once() -> TestResult {
         .set_settings(McpSettings {
             enabled: true,
             port: free_port()?,
+            queries: false,
         })
         .await?;
     assert!(on.url.is_some(), "{on:?}");
@@ -1268,6 +1292,7 @@ async fn a_second_varve_leaves_the_first_ones_server_alone() -> TestResult {
     let settings = McpSettings {
         enabled: true,
         port,
+        queries: false,
     };
     let serving = first.set_settings(settings).await?;
     let url = serving.url.clone().ok_or("the first did not start")?;

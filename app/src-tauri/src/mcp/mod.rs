@@ -19,6 +19,9 @@
 //! password or passphrase.
 
 pub mod bridge;
+pub mod policy;
+pub mod prompts;
+pub mod query;
 pub mod server;
 pub mod tools;
 
@@ -178,6 +181,9 @@ pub trait McpHost: Send + Sync + 'static {
     /// # Errors
     /// This build does not update itself, or the updater refused.
     async fn set_update_auto_check(&self, auto_check: bool) -> Result<(), CmdError>;
+    /// Asks the user in the window and waits for the answer: `true` only
+    /// when the user said yes there.
+    async fn ask(&self, prompt: prompts::Prompt) -> bool;
 }
 
 /// [`McpHost`] of the running app.
@@ -209,6 +215,28 @@ impl<R: tauri::Runtime> McpHost for TauriHost<R> {
 
     async fn set_update_auto_check(&self, auto_check: bool) -> Result<(), CmdError> {
         crate::updates::set_update_auto_check(self.0.clone(), auto_check).await
+    }
+
+    async fn ask(&self, prompt: prompts::Prompt) -> bool {
+        use tauri::{Emitter, Manager};
+        let Some(prompts) = self.0.try_state::<Arc<prompts::Prompts>>() else {
+            return false;
+        };
+        let prompts = Arc::clone(&prompts);
+        let app = self.0.clone();
+        prompts
+            .ask(prompt, move || {
+                if let Err(error) = app.emit(prompts::PROMPT_EVENT, ()) {
+                    tracing::warn!(%error, "could not show an MCP question in the window");
+                }
+                // The question waits in the window: bring it to the front.
+                for window in app.webview_windows().values() {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            })
+            .await
     }
 }
 
