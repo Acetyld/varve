@@ -918,6 +918,49 @@ async fn valkey_search_indexes_rebuild_or_show_the_raw_reply() -> TestResult {
             .await?
             .ok_or("index not recreated")?;
         assert_eq!(settings(&again), settings(&index), "{ddl}");
+        // valkey-search 1.3 reports sorting and the TEXT settings on every attribute, as values:
+        // the ones that are on come back in FT.CREATE, the others do not.
+        run(
+            s,
+            "FT.CREATE mod:vt ON HASH PREFIX 1 mod:q: SCHEMA s TAG SORTABLE UNF c TAG SORTABLE \
+             m NUMERIC SORTABLE x TEXT NOSTEM WITHSUFFIXTRIE SORTABLE UNF y TEXT",
+        )
+        .await?;
+        let sorted = s.search_index("mod:vt").await?.ok_or("no index")?;
+        let sorted_ddl = sorted
+            .ddl
+            .clone()
+            .ok_or(format!("no definition: {:?}", sorted.notes))?;
+        let options = |name: &str| {
+            sorted
+                .attributes
+                .iter()
+                .find(|a| a.attribute == name)
+                .map(|a| a.options.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            options("s"),
+            ["SEPARATOR", ",", "SORTABLE", "UNF"],
+            "{sorted_ddl}"
+        );
+        assert_eq!(options("c"), ["SEPARATOR", ",", "SORTABLE"], "{sorted_ddl}");
+        assert_eq!(options("m"), ["SORTABLE"], "{sorted_ddl}");
+        assert_eq!(
+            options("x"),
+            ["NOSTEM", "WITHSUFFIXTRIE", "SORTABLE", "UNF"],
+            "{sorted_ddl}"
+        );
+        assert!(options("y").is_empty(), "{sorted_ddl}");
+        run(s, "FT.DROPINDEX mod:vt").await?;
+        run(s, &sorted_ddl)
+            .await
+            .map_err(|e| format!("{sorted_ddl}: {}", e.message))?;
+        let sorted_again = s
+            .search_index("mod:vt")
+            .await?
+            .ok_or("index not recreated")?;
+        assert_eq!(settings(&sorted_again), settings(&sorted), "{sorted_ddl}");
         // valkey-bloom keys read like RedisBloom's.
         run(s, "BF.ADD mod:bf a").await?;
         let found = s
