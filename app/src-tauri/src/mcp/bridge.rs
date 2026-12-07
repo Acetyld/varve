@@ -252,6 +252,12 @@ fn never_ran(error: &ServiceError) -> bool {
 }
 
 impl ServerHandler for Bridge {
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+        super::ask::session_protocols()
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut implementation = Implementation::new("varve", env!("CARGO_PKG_VERSION"));
         implementation.title = Some("Varve".into());

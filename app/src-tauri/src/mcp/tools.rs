@@ -681,6 +681,12 @@ impl VarveTools {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for VarveTools {
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+        super::ask::session_protocols()
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut implementation = Implementation::new("varve", env!("CARGO_PKG_VERSION"));
         implementation.title = Some("Varve".into());

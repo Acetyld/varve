@@ -18,6 +18,19 @@ use varve_records::Environment;
 use super::policy::{Access, ProjectPolicy};
 use crate::commands::CmdError;
 
+/// The protocol versions Varve's servers (the app's and the bridge's)
+/// offer: those with a session, up to 2025-11-25. From 2026-07-28 on a
+/// server may not ask the client anything during a call (it would have to
+/// end the call with `input_required` and be called again), so a client
+/// that probes with `server/discover` and sees no newer version starts a
+/// session instead, in which these questions work.
+#[must_use]
+pub fn session_protocols() -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+    std::borrow::Cow::Borrowed(rmcp::model::ProtocolVersion::known_up_to(
+        &rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE,
+    ))
+}
+
 /// How long a tool waits for the answer before it counts as a no.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -248,6 +261,17 @@ mod tests {
         assert!(prompt.accepted_by(Some(&json!({ "run": true }))));
         assert!(!prompt.accepted_by(Some(&json!({ "run": false }))));
         assert!(!prompt.accepted_by(Some(&json!({ "run": "true" }))));
+    }
+
+    #[test]
+    fn only_session_protocols_are_offered() {
+        let versions = session_protocols();
+        assert!(versions.contains(&rmcp::model::ProtocolVersion::V_2025_11_25));
+        assert!(
+            versions
+                .iter()
+                .all(rmcp::model::ProtocolVersion::has_initialize)
+        );
     }
 
     #[test]
