@@ -1044,19 +1044,47 @@ fn parse_redisearch_field(tokens: &[String]) -> FieldDef {
     def
 }
 
+/// Switches valkey-search reports as `name 0` or `name 1` on every
+/// attribute of a type that has them, with the flag `FT.CREATE` takes for
+/// each. Since valkey-search 1.3 these include `SORTABLE` and `UNF`, and
+/// the settings of TEXT attributes.
+const VALKEY_FIELD_SWITCHES: &[(&str, &str)] = &[
+    ("CASESENSITIVE", "CASESENSITIVE"),
+    ("SORTABLE", "SORTABLE"),
+    ("UNF", "UNF"),
+    ("NO_STEM", "NOSTEM"),
+    ("WITH_SUFFIX_TRIE", "WITHSUFFIXTRIE"),
+];
+
 /// Parses a valkey-search attribute: every setting a `name value` pair;
 /// a vector's settings in `index` (and its algorithm in `algorithm`).
 fn parse_valkey_field(reply: &Resp) -> FieldDef {
     let mut def = FieldDef::default();
     for (name, value) in info_pairs(reply) {
+        if let Some((_, flag)) = VALKEY_FIELD_SWITCHES.iter().find(|(n, _)| *n == name) {
+            match as_text(value).as_deref() {
+                Some("1") => def.flags.push((*flag).to_string()),
+                Some("0") => {}
+                // Not a switch after all: say so instead of guessing.
+                _ => def.unknown.push(name),
+            }
+            continue;
+        }
         match name.as_str() {
             "identifier" => def.identifier = as_text(value),
             "attribute" => def.attribute = as_text(value),
             "type" => def.field_type = as_text(value),
             "SEPARATOR" => def.separator = as_text(value),
-            "CASESENSITIVE" => {
-                if as_int(value) == Some(1) || as_text(value).as_deref() == Some("1") {
-                    def.flags.push("CASESENSITIVE".into());
+            // Every TEXT attribute reports its weight; 1 is the default and
+            // the only one valkey-search takes, so it is left out.
+            "WEIGHT" => {
+                let weight = as_text(value);
+                let is_default = weight
+                    .as_deref()
+                    .and_then(|w| w.parse::<f64>().ok())
+                    .is_some_and(|w| (w - 1.0).abs() < f64::EPSILON);
+                if !is_default {
+                    def.weight = weight;
                 }
             }
             "index" => {
@@ -1459,9 +1487,9 @@ pub(crate) fn parse_search_index(name: &str, reply: &Resp) -> SearchIndex {
                  {UNRECOVERABLE_OPTIONS} cannot be recovered."
             ),
             SearchEngine::ValkeySearch => "Rebuilt from valkey-search's FT.INFO: attribute \
-                                           types, separators, case sensitivity and vector \
-                                           settings; settings it does not report cannot be \
-                                           recovered."
+                                           types, separators, case sensitivity, sorting, text \
+                                           and vector settings; settings it does not report \
+                                           cannot be recovered."
                 .to_string(),
         });
         (Some(quote(&all)), Some(display))
@@ -2627,6 +2655,137 @@ mod tests {
             index.notes
         );
         assert!(!index.notes[0].contains("PHONETIC"));
+    }
+
+    #[test]
+    fn valkey_search_switches_are_values_not_flags() {
+        // valkey-search 1.3 reports SORTABLE and UNF on every TAG, NUMERIC and TEXT attribute,
+        // and the TEXT settings, each as `name 0` or `name 1`.
+        let field = |tokens: &[&str]| Resp::Array(tokens.iter().map(|t| bulk(t)).collect());
+        let index_of = |attributes: Vec<Resp>| {
+            parse_search_index(
+                "vi",
+                &Resp::Array(vec![
+                    bulk("index_definition"),
+                    field(&["key_type", "HASH", "default_score", "1"]),
+                    bulk("attributes"),
+                    Resp::Array(attributes),
+                    bulk("backfill_in_progress"),
+                    bulk("0"),
+                ]),
+            )
+        };
+        let head = |name: &'static str, field_type: &'static str| {
+            vec![
+                "identifier",
+                name,
+                "attribute",
+                name,
+                "user_indexed_memory",
+                "0",
+                "type",
+                field_type,
+            ]
+        };
+        let with = |name: &'static str, field_type: &'static str, rest: &[&'static str]| {
+            let mut tokens = head(name, field_type);
+            tokens.extend_from_slice(rest);
+            field(&tokens)
+        };
+        let index = index_of(vec![
+            with("n", "NUMERIC", &["size", "0", "SORTABLE", "0"]),
+            with("m", "NUMERIC", &["size", "0", "SORTABLE", "1"]),
+            with(
+                "t",
+                "TAG",
+                &[
+                    "SEPARATOR",
+                    ",",
+                    "CASESENSITIVE",
+                    "0",
+                    "size",
+                    "0",
+                    "SORTABLE",
+                    "0",
+                    "UNF",
+                    "0",
+                ],
+            ),
+            with(
+                "u",
+                "TAG",
+                &[
+                    "SEPARATOR",
+                    ",",
+                    "CASESENSITIVE",
+                    "1",
+                    "size",
+                    "0",
+                    "SORTABLE",
+                    "1",
+                    "UNF",
+                    "1",
+                ],
+            ),
+            with(
+                "x",
+                "TEXT",
+                &[
+                    "WITH_SUFFIX_TRIE",
+                    "1",
+                    "NO_STEM",
+                    "1",
+                    "WEIGHT",
+                    "1",
+                    "SORTABLE",
+                    "1",
+                    "UNF",
+                    "0",
+                ],
+            ),
+            with(
+                "y",
+                "TEXT",
+                &[
+                    "WITH_SUFFIX_TRIE",
+                    "0",
+                    "NO_STEM",
+                    "0",
+                    "WEIGHT",
+                    "1",
+                    "SORTABLE",
+                    "0",
+                    "UNF",
+                    "0",
+                ],
+            ),
+        ]);
+        assert_eq!(
+            index.ddl.as_deref(),
+            Some(
+                "FT.CREATE vi ON HASH SCHEMA n NUMERIC m NUMERIC SORTABLE t TAG SEPARATOR , \
+                 u TAG SEPARATOR , CASESENSITIVE SORTABLE UNF \
+                 x TEXT NOSTEM WITHSUFFIXTRIE SORTABLE y TEXT"
+            ),
+            "{:?}",
+            index.notes
+        );
+        assert!(index.attributes.iter().all(|a| a.unknown.is_empty()));
+
+        // A switch with another value, and a weight the server would refuse in FT.CREATE, are
+        // not guessed at: the weight is shown as reported and the switch blocks the rebuild.
+        let odd = index_of(vec![
+            with("t", "TAG", &["SEPARATOR", ",", "SORTABLE", "maybe"]),
+            with("x", "TEXT", &["WEIGHT", "2"]),
+        ]);
+        assert_eq!(odd.ddl, None);
+        assert_eq!(odd.attributes[0].unknown, ["SORTABLE"]);
+        assert_eq!(odd.attributes[1].options, ["WEIGHT", "2"]);
+        assert!(
+            odd.notes.iter().any(|n| n.contains("SORTABLE")),
+            "{:?}",
+            odd.notes
+        );
     }
 
     #[test]
