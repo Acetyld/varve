@@ -398,8 +398,6 @@ pub fn run(
                 ctx: AppContext { store },
                 host: host.clone(),
             });
-            // Before the server starts: its tools ask through it.
-            app.manage(Arc::new(mcp::prompts::Prompts::default()));
             let mcp = Arc::new(mcp::McpController::new(
                 Arc::clone(&services),
                 Arc::new(mcp::TauriHost(app.handle().clone())),

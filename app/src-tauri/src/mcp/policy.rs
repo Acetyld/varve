@@ -9,7 +9,8 @@
 //!
 //! The file grants nothing on its own. It sits in a folder the client can
 //! write to, and the client picks the header itself, so a policy only takes
-//! effect once the user approved it in the window ([`Grant`]). The approval
+//! effect once the user approved it, answering a question in the client's
+//! chat ([`super::ask`], stored as a [`Grant`]). The approval
 //! is bound to the canonical folder, the SHA-256 of the file and the
 //! connection ids the names resolved to: an edited file, or a name that now
 //! points at another connection, asks again. The user lists and revokes

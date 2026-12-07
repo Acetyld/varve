@@ -9,8 +9,9 @@
 //!   server refuse writes too (`default_transaction_read_only` and the
 //!   driver's guards), not only the classifier that picked the path.
 //! - **Everything else** runs on a writable session, after the user
-//!   confirmed it in the window when the policy says `confirm` (always on
-//!   production). The confirmation never comes from a tool argument.
+//!   confirmed it in the client's chat when the policy says `confirm`
+//!   (always on production), through [`super::ask`]. The confirmation never
+//!   comes from a tool argument.
 //!
 //! A transaction a statement leaves open is rolled back, so no locks stay
 //! behind between calls.
@@ -30,14 +31,11 @@ use varve_driver::{
 };
 use varve_records::{ConnectionProfile, Environment};
 
+use super::ask::{Prompt, ask_user};
 use super::policy::{self, Access, Grant, PROJECT_HEADER, ProjectPolicy, Rule};
-use super::prompts::Prompt;
 use super::tools::{VarveTools, failure, outcome};
 use crate::commands::{CmdError, Services, run_blocking};
 use crate::sessions::SessionError;
-
-/// HTTP header with the name of the MCP client behind the stdio bridge.
-pub const CLIENT_HEADER: &str = "x-varve-client";
 
 /// Rows returned when the call names no limit.
 const DEFAULT_ROWS: usize = 100;
@@ -124,7 +122,7 @@ struct QueryView {
 #[tool_router(router = query_router, vis = "pub(super)")]
 impl VarveTools {
     #[tool(
-        description = "What this project may query: the connections its .varve/mcp.json names, with `read` and `write` (allow, confirm, deny) and the databases each allows. The first call (and the first after the file changed) asks the user to approve the policy in Varve's window and waits for the answer.",
+        description = "What this project may query: the connections its .varve/mcp.json names, with `read` and `write` (allow, confirm, deny) and the databases each allows. The first call (and the first after the file changed) asks the user to approve the policy with a question in this chat (MCP elicitation) and waits for the answer.",
         annotations(read_only_hint = true)
     )]
     async fn get_project_access(
@@ -137,7 +135,7 @@ impl VarveTools {
     }
 
     #[tool(
-        description = "Runs SQL on a PostgreSQL, MySQL or MariaDB connection the project's approved policy names. Reads (SELECT, WITH without writes, EXPLAIN, SHOW) run on a read-only session. Anything else follows the policy's `write`: refused, run, or first confirmed by the user in Varve's window (always on production); this call waits for that answer. A transaction left open is rolled back. Results are cut at `maxRows` rows and long values at 2000 characters.",
+        description = "Runs SQL on a PostgreSQL, MySQL or MariaDB connection the project's approved policy names. Reads (SELECT, WITH without writes, EXPLAIN, SHOW) run on a read-only session. Anything else follows the policy's `write`: refused, run, or first confirmed by the user with a question in this chat (always on production; there the user types the connection name); this call waits for that answer. A transaction left open is rolled back. Results are cut at `maxRows` rows and long values at 2000 characters.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn run_query(
@@ -184,19 +182,16 @@ impl VarveTools {
         {
             return Ok(grant);
         }
-        let approved = self
-            .host
-            .ask(Prompt::Project {
-                client: client_name(ctx),
+        let approved = ask_user(
+            &ctx.peer,
+            &Prompt::Project {
                 policy: policy.clone(),
-            })
-            .await;
+            },
+        )
+        .await?;
         if !approved {
             return Err(CmdError::Invalid {
-                message: format!(
-                    "The user did not approve the policy of {} in Varve.",
-                    policy.project
-                ),
+                message: format!("The user did not approve the policy of {}.", policy.project),
             });
         }
         let grant = Grant {
@@ -270,9 +265,7 @@ impl VarveTools {
             });
         }
         let statement = |destructive: Vec<String>, why: &str| Prompt::Statement {
-            client: client_name(ctx),
             project: grant.policy.project.clone(),
-            connection_id: profile.id.clone(),
             connection_name: profile.name.clone(),
             environment: profile.environment,
             database: database.clone().or_else(|| profile.database.clone()),
@@ -283,7 +276,7 @@ impl VarveTools {
         let mut confirmed = false;
         if access == Access::Confirm {
             let why = format!("The project policy asks you to confirm {reason}s.");
-            if !self.host.ask(statement(destructive.clone(), &why)).await {
+            if !ask_user(&ctx.peer, &statement(destructive.clone(), &why)).await? {
                 return Err(declined());
             }
             confirmed = true;
@@ -312,12 +305,13 @@ impl VarveTools {
         })) = &run
         {
             let why = "It contains destructive statements, and the connection confirms those.";
-            if self.host.ask(statement(statements.clone(), why)).await {
+            let asked = ask_user(&ctx.peer, &statement(statements.clone(), why)).await;
+            if matches!(asked, Ok(true)) {
                 run = self
                     .execute(&slot.id, &p.sql, true, max_rows, timeout)
                     .await;
             } else {
-                run = Err(Failed::Cmd(declined()));
+                run = Err(Failed::Cmd(asked.err().unwrap_or_else(declined)));
             }
         }
         // Always: a failed script inside `BEGIN` leaves an aborted
@@ -616,7 +610,7 @@ fn cell(value: &Value) -> Option<String> {
 
 fn declined() -> CmdError {
     CmdError::Invalid {
-        message: "The user did not confirm the statement in Varve; it did not run.".into(),
+        message: "The user did not confirm the statement; it did not run.".into(),
     }
 }
 
@@ -627,17 +621,6 @@ fn header(ctx: &RequestContext<RoleServer>, name: &str) -> Option<String> {
     let text = String::from_utf8(value.as_bytes().to_vec()).ok()?;
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)
-}
-
-/// The client's name: the bridge's header, or what the client said.
-fn client_name(ctx: &RequestContext<RoleServer>) -> String {
-    header(ctx, CLIENT_HEADER)
-        .or_else(|| {
-            ctx.peer
-                .peer_info()
-                .map(|info| info.client_info.name.clone())
-        })
-        .unwrap_or_else(|| "an MCP client".into())
 }
 
 fn now_ms() -> i64 {

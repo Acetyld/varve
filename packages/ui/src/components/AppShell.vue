@@ -12,7 +12,6 @@ import { useWorkspaceActions } from '../composables/useWorkspaceActions';
 import Icon from './common/Icon.vue';
 import ToastHost from './common/ToastHost.vue';
 import DialogHost from './dialogs/DialogHost.vue';
-import McpPromptDialog from './dialogs/McpPromptDialog.vue';
 import UpdateDialog from './dialogs/UpdateDialog.vue';
 import ExtensionSlot from './ExtensionSlot.vue';
 import WorkspaceTree from './sidebar/WorkspaceTree.vue';
@@ -396,7 +395,6 @@ onBeforeUnmount(() => {
     <!-- Before DialogHost: the unsaved-work questions of an install open on top of it. -->
     <UpdateDialog v-if="updates.state.dialogOpen" />
     <DialogHost />
-    <McpPromptDialog />
     <ToastHost />
   </div>
 </template>

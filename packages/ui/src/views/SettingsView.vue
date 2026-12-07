@@ -808,7 +808,7 @@ async function forgetSecrets(): Promise<void> {
         >
           Only for a project whose <span class="mono">.varve/mcp.json</span> you approved, started with
           <span class="mono">varve mcp --project &lt;folder&gt;</span>. Reads run read-only; writes follow the
-          policy and production writes always ask you here first.
+          policy, and production writes always ask you first in the client's chat.
         </p>
         <ul
           v-if="grants.length"

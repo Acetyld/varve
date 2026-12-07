@@ -19,7 +19,6 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use varve_app::commands::{CmdError, Services};
-use varve_app::mcp::prompts::Prompt;
 use varve_app::mcp::server::{self, RunningServer};
 use varve_app::mcp::{self, McpController, McpHost, TokenCell};
 use varve_app::settings::McpSettings;
@@ -36,11 +35,6 @@ struct FakeHost {
     settings_changed: AtomicUsize,
     /// `None`: this build does not update itself.
     auto_check: Mutex<Option<bool>>,
-    /// What the user answers in the window: the next answers in order,
-    /// then no.
-    answers: Mutex<Vec<bool>>,
-    /// The questions the window was asked.
-    asked: Mutex<Vec<Prompt>>,
 }
 
 #[async_trait]
@@ -65,17 +59,6 @@ impl McpHost for FakeHost {
         *current = Some(auto_check);
         Ok(())
     }
-
-    async fn ask(&self, prompt: Prompt) -> bool {
-        if let Ok(mut asked) = self.asked.lock() {
-            asked.push(prompt);
-        }
-        self.answers
-            .lock()
-            .ok()
-            .and_then(|mut answers| (!answers.is_empty()).then(|| answers.remove(0)))
-            .unwrap_or(false)
-    }
 }
 
 fn internal() -> CmdError {
@@ -87,6 +70,8 @@ fn internal() -> CmdError {
 struct Fixture {
     services: Arc<Services>,
     host: Arc<FakeHost>,
+    /// The person answering questions in the chat of project clients.
+    user: Arc<ChatUser>,
     dir: PathBuf,
 }
 
@@ -106,6 +91,7 @@ fn fixture(name: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
     Ok(Fixture {
         services,
         host: Arc::new(FakeHost::default()),
+        user: Arc::new(ChatUser::default()),
         dir,
     })
 }
@@ -136,8 +122,8 @@ async fn client(url: &str, token: &str) -> Result<Client, Box<dyn std::error::Er
 }
 
 /// Calls a tool and returns its result.
-async fn call(
-    client: &Client,
+async fn call<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
     name: &'static str,
     arguments: Value,
 ) -> Result<CallToolResult, Box<dyn std::error::Error>> {
@@ -151,8 +137,8 @@ async fn call(
 }
 
 /// Calls a tool that must succeed and returns its JSON.
-async fn ok(
-    client: &Client,
+async fn ok<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
     name: &'static str,
     arguments: Value,
 ) -> Result<Value, Box<dyn std::error::Error>> {
@@ -171,8 +157,8 @@ async fn ok(
 }
 
 /// Calls a tool that must fail and returns its error text.
-async fn fails(
-    client: &Client,
+async fn fails<H: rmcp::ClientHandler>(
+    client: &RunningService<RoleClient, H>,
     name: &'static str,
     arguments: Value,
 ) -> Result<String, Box<dyn std::error::Error>> {
@@ -1343,27 +1329,105 @@ fn pg18_port() -> u16 {
         .unwrap_or(54318)
 }
 
-/// A client that says it works in `project`.
-async fn project_client(
-    url: &str,
-    token: &str,
-    project: &std::path::Path,
-) -> Result<Client, Box<dyn std::error::Error>> {
-    let mut headers = std::collections::HashMap::new();
-    headers.insert(
-        reqwest::header::HeaderName::from_static(mcp::policy::PROJECT_HEADER),
-        reqwest::header::HeaderValue::from_str(&project.to_string_lossy())?,
-    );
-    let transport = StreamableHttpClientTransport::with_client(
-        mcp::http_client()?,
-        StreamableHttpClientTransportConfig::with_uri(url.to_string())
-            .auth_header(token.to_string())
-            .custom_headers(headers),
-    );
-    Ok(().serve(transport).await?)
+/// The person behind a chat client: answers the questions the server sends
+/// (MCP elicitation) with the answers a test lined up, then no.
+#[derive(Default)]
+struct ChatUser {
+    answers: Mutex<Vec<bool>>,
+    asked: Mutex<Vec<String>>,
+}
+
+/// A chat client whose user is a [`ChatUser`].
+#[derive(Clone)]
+struct ChatClient(Arc<ChatUser>);
+
+impl rmcp::ClientHandler for ChatClient {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        let mut config = rmcp::model::ClientConfig::default();
+        config.capabilities.elicitation = Some(
+            rmcp::model::ElicitationCapability::new()
+                .with_form(rmcp::model::FormElicitationCapability::default()),
+        );
+        config
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
+        let rmcp::model::ElicitRequestParams::FormElicitationParams {
+            message,
+            requested_schema,
+            ..
+        } = request
+        else {
+            return Ok(rmcp::model::ElicitResult::new(
+                rmcp::model::ElicitationAction::Decline,
+            ));
+        };
+        if let Ok(mut asked) = self.0.asked.lock() {
+            asked.push(message.clone());
+        }
+        let yes = self
+            .0
+            .answers
+            .lock()
+            .ok()
+            .and_then(|mut answers| (!answers.is_empty()).then(|| answers.remove(0)))
+            .unwrap_or(false);
+        if !yes {
+            return Ok(rmcp::model::ElicitResult::new(
+                rmcp::model::ElicitationAction::Decline,
+            ));
+        }
+        // Fill in every field the form asks for: ticks for boxes, and the
+        // connection name the message asks to type.
+        let schema = serde_json::to_value(&requested_schema).unwrap_or_default();
+        let mut content = serde_json::Map::new();
+        if let Some(properties) = schema["properties"].as_object() {
+            for (name, property) in properties {
+                let value = if property["type"] == "boolean" {
+                    json!(true)
+                } else {
+                    let typed = message
+                        .rsplit_once("type ")
+                        .and_then(|(_, rest)| rest.strip_suffix(" to run it."))
+                        .unwrap_or_default();
+                    json!(typed)
+                };
+                content.insert(name.clone(), value);
+            }
+        }
+        Ok(
+            rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
+                .with_content(Value::Object(content)),
+        )
+    }
 }
 
 impl Fixture {
+    /// A chat client that says it works in `project`; its user answers.
+    async fn project_client(
+        &self,
+        url: &str,
+        token: &str,
+        project: &std::path::Path,
+    ) -> Result<RunningService<RoleClient, ChatClient>, Box<dyn std::error::Error>> {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert(
+            reqwest::header::HeaderName::from_static(mcp::policy::PROJECT_HEADER),
+            reqwest::header::HeaderValue::from_str(&project.to_string_lossy())?,
+        );
+        let transport = StreamableHttpClientTransport::with_client(
+            mcp::http_client()?,
+            StreamableHttpClientTransportConfig::with_uri(url.to_string())
+                .auth_header(token.to_string())
+                .custom_headers(headers),
+        );
+        Ok(ChatClient(Arc::clone(&self.user)).serve(transport).await?)
+    }
+
     /// Turns queries on, as the user does in Settings.
     fn allow_queries(&self) -> Result<(), Box<dyn std::error::Error>> {
         let mut settings = varve_app::settings::load_mcp(&self.services.store)?;
@@ -1379,14 +1443,15 @@ impl Fixture {
         Ok(dir.canonicalize()?)
     }
 
-    /// The window's next answers.
+    /// The user's next answers in the chat.
     fn answer(&self, answers: &[bool]) -> Result<(), Box<dyn std::error::Error>> {
-        *self.host.answers.lock().map_err(|_| "poisoned")? = answers.to_vec();
+        *self.user.answers.lock().map_err(|_| "poisoned")? = answers.to_vec();
         Ok(())
     }
 
-    fn asked(&self) -> Result<Vec<Prompt>, Box<dyn std::error::Error>> {
-        Ok(self.host.asked.lock().map_err(|_| "poisoned")?.clone())
+    /// The questions the chat showed, oldest first.
+    fn asked(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(self.user.asked.lock().map_err(|_| "poisoned")?.clone())
     }
 
     /// A PostgreSQL 18 connection with its password saved.
@@ -1467,7 +1532,7 @@ async fn a_policy_counts_only_once_the_user_approved_it() -> TestResult {
         &json!({ "connections": [{ "connection": "Shop", "write": "confirm" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
 
     // Declined in the window.
     f.answer(&[false])?;
@@ -1519,7 +1584,7 @@ async fn a_renamed_connection_does_not_inherit_a_grant() -> TestResult {
         &json!({ "connections": [{ "connection": "Shop" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
     f.answer(&[true])?;
     ok(&c, "get_project_access", json!({})).await?;
 
@@ -1535,10 +1600,10 @@ async fn a_renamed_connection_does_not_inherit_a_grant() -> TestResult {
     f.answer(&[false])?;
     fails(&c, "get_project_access", json!({})).await?;
     let asked = f.asked()?;
-    let Some(Prompt::Project { policy, .. }) = asked.last() else {
-        return Err("the user was not asked".into());
-    };
-    assert_eq!(policy.rules[0].connection_id, other);
+    let last = asked.last().ok_or("the user was not asked")?;
+    assert!(last.contains("Shop (production)"), "{last}");
+    let now = mcp::policy::read_policy(&f.services, &project)?;
+    assert_eq!(now.rules[0].connection_id, other);
     Ok(())
 }
 
@@ -1552,7 +1617,7 @@ async fn a_policy_cannot_loosen_the_profile() -> TestResult {
         &json!({ "connections": [{ "connection": "Prod", "write": "allow" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
     f.answer(&[true])?;
     let access = ok(&c, "get_project_access", json!({})).await?;
     assert_eq!(access["rules"][0]["write"], "confirm");
@@ -1576,7 +1641,7 @@ async fn reads_run_read_only_and_writes_are_refused() -> TestResult {
         &json!({ "connections": [{ "connection": "Shop", "read": "allow", "write": "deny" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
     f.answer(&[true])?;
 
     let read = ok(
@@ -1627,7 +1692,7 @@ async fn writes_wait_for_the_window() -> TestResult {
         &json!({ "connections": [{ "connection": "Prod", "write": "allow" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
     let insert = json!({ "connection": "Prod", "sql": "INSERT INTO mcp_write VALUES (7)" });
     let count = json!({ "connection": "Prod", "sql": "SELECT count(*) FROM mcp_write" });
 
@@ -1649,14 +1714,12 @@ async fn writes_wait_for_the_window() -> TestResult {
         json!([["1"]])
     );
     let asked = f.asked()?;
-    let Some(Prompt::Statement {
-        sql, environment, ..
-    }) = asked.last()
-    else {
-        return Err("the statement was not confirmed in the window".into());
-    };
-    assert_eq!(sql, "INSERT INTO mcp_write VALUES (7)");
-    assert_eq!(*environment, varve_records::Environment::Production);
+    let last = asked
+        .last()
+        .ok_or("the statement was not confirmed in the chat")?;
+    assert!(last.contains("INSERT INTO mcp_write VALUES (7)"), "{last}");
+    assert!(last.contains("(PRODUCTION)"), "{last}");
+    assert!(last.contains("type Prod to run it"), "{last}");
 
     // A transaction left open is rolled back.
     f.answer(&[true])?;
@@ -1693,7 +1756,7 @@ async fn a_failed_or_slow_call_leaves_nothing_open() -> TestResult {
         &json!({ "connections": [{ "connection": "Dev", "read": "allow", "write": "allow" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
     f.answer(&[true])?;
     let count = json!({ "connection": "Dev", "sql": "SELECT count(*) FROM mcp_clean" });
 
@@ -1749,7 +1812,7 @@ async fn the_window_sees_destructive_statements_and_session_changes_count_as_wri
         &json!({ "connections": [{ "connection": "Prod", "write": "confirm" }] }),
     )?;
     let (running, token) = f.serve().await?;
-    let c = project_client(&running.url(), &token, &project).await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
 
     f.answer(&[true, false])?;
     fails(
@@ -1759,10 +1822,8 @@ async fn the_window_sees_destructive_statements_and_session_changes_count_as_wri
     )
     .await?;
     let asked = f.asked()?;
-    let Some(Prompt::Statement { destructive, .. }) = asked.last() else {
-        return Err("the drop was not shown in the window".into());
-    };
-    assert_eq!(destructive, &vec!["Drop".to_string()]);
+    let last = asked.last().ok_or("the drop was not shown in the chat")?;
+    assert!(last.contains("Destructive: Drop"), "{last}");
 
     // SET follows the write rule: it is confirmed, not run as a read.
     f.answer(&[false])?;
@@ -1772,6 +1833,76 @@ async fn the_window_sees_destructive_statements_and_session_changes_count_as_wri
         json!({ "connection": "Prod", "sql": "SET search_path = other" }),
     )
     .await?;
-    assert!(matches!(f.asked()?.last(), Some(Prompt::Statement { .. })));
+    assert!(
+        f.asked()?
+            .last()
+            .is_some_and(|m| m.starts_with("Varve: run this on")),
+        "SET was confirmed in the chat"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_client_that_cannot_ask_gets_no_approval() -> TestResult {
+    let f = fixture("q-no-ask")?;
+    f.allow_queries()?;
+    f.pg_connection("Shop", "development")?;
+    let project = f.project(
+        "shop",
+        &json!({ "connections": [{ "connection": "Shop" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    // A client without elicitation, naming the project.
+    let mut headers = std::collections::HashMap::new();
+    headers.insert(
+        reqwest::header::HeaderName::from_static(mcp::policy::PROJECT_HEADER),
+        reqwest::header::HeaderValue::from_str(&project.to_string_lossy())?,
+    );
+    let transport = StreamableHttpClientTransport::with_client(
+        mcp::http_client()?,
+        StreamableHttpClientTransportConfig::with_uri(running.url())
+            .auth_header(token)
+            .custom_headers(headers),
+    );
+    let mute: Client = ().serve(transport).await?;
+    let refused = fails(&mute, "get_project_access", json!({})).await?;
+    assert!(refused.contains("cannot ask you"), "{refused}");
+    assert!(mcp::policy::list_grants(&f.services.store)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev database matrix (profile latest)"]
+async fn production_needs_the_exact_name_typed() -> TestResult {
+    let f = fixture("q-typed")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Prod", "production")?;
+    f.admin_sql(
+        &id,
+        "DROP TABLE IF EXISTS mcp_typed; CREATE TABLE mcp_typed (n int);",
+    )
+    .await?;
+    let project = f.project(
+        "p",
+        &json!({ "connections": [{ "connection": "Prod", "write": "confirm" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
+    f.answer(&[true])?;
+    ok(&c, "get_project_access", json!({})).await?;
+
+    // An accepted form with the wrong name is a no.
+    let schema_answer = rmcp::model::ElicitResult::new(rmcp::model::ElicitationAction::Accept)
+        .with_content(json!({ "connection": "prod" }));
+    let prompt = mcp::ask::Prompt::Statement {
+        project: "p".into(),
+        connection_name: "Prod".into(),
+        environment: varve_records::Environment::Production,
+        database: None,
+        sql: "INSERT INTO mcp_typed VALUES (1)".into(),
+        reason: "r".into(),
+        destructive: vec![],
+    };
+    assert!(!prompt.accepted_by(schema_answer.content.as_ref()));
     Ok(())
 }

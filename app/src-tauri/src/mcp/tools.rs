@@ -39,8 +39,9 @@ safety option, is refused and the user does it in Varve. Connections tagged prod
 deserve extra care: confirm with the user before changing or deleting one. Queries: when the \
 user turned them on and the client works in a project with a .varve/mcp.json, \
 get_project_access lists the connections the project may query and run_query runs SQL on \
-them; reads run read-only, and writes follow the policy, confirmed by the user in Varve's \
-window where it says so.";
+them; reads run read-only, and writes follow the policy. Approvals and confirmations are \
+questions to the user in your chat (MCP elicitation): pass them on, never answer them \
+yourself.";
 
 /// The tool set; one per MCP session.
 #[derive(Clone)]

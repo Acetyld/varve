@@ -24,50 +24,5 @@
     "approvedAt": 1796676154852
    }
   ]
- },
- {
-  "id": "mcp_pending_prompts()",
-  "rust": "Vec<PendingPrompt>",
-  "ts": "mcp.McpPendingPrompt[]",
-  "dir": "result",
-  "value": [
-   {
-    "id": "p1",
-    "prompt": {
-     "kind": "project",
-     "client": "claude-code",
-     "policy": {
-      "project": "/Users/me/code/shop",
-      "hash": "9f2c",
-      "description": null,
-      "rules": [
-       {
-        "connectionId": "c1",
-        "connectionName": "Shop dev",
-        "environment": "development",
-        "databases": null,
-        "read": "allow",
-        "write": "allow"
-       }
-      ]
-     }
-    }
-   },
-   {
-    "id": "p2",
-    "prompt": {
-     "kind": "statement",
-     "client": "claude-code",
-     "project": "/Users/me/code/shop",
-     "connectionId": "c1",
-     "connectionName": "Shop prod",
-     "environment": "production",
-     "database": "shop",
-     "sql": "UPDATE orders SET state = 'paid' WHERE id = 7",
-     "reason": "The project policy asks you to confirm writes.",
-     "destructive": []
-    }
-   }
-  ]
  }
 ]

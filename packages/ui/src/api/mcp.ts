@@ -29,9 +29,6 @@ export interface McpStatus {
   bridgeCommand: string[];
 }
 
-/** `PROMPT_EVENT` in app/src-tauri/src/mcp/prompts.rs: an MCP tool waits for the user's answer. */
-export const MCP_PROMPT = 'varve://mcp-prompt';
-
 /** `Access` in app/src-tauri/src/mcp/policy.rs. */
 export type McpAccess = 'deny' | 'confirm' | 'allow';
 
@@ -57,38 +54,6 @@ export interface McpProjectPolicy {
 /** `Grant` in app/src-tauri/src/mcp/policy.rs. */
 export interface McpGrant extends McpProjectPolicy {
   approvedAt: number;
-}
-
-/** `Prompt` in app/src-tauri/src/mcp/prompts.rs. */
-export type McpPrompt =
-  | { kind: 'project'; client: string; policy: McpProjectPolicy }
-  | {
-      kind: 'statement';
-      client: string;
-      project: string;
-      connectionId: string;
-      connectionName: string;
-      environment: Environment;
-      database: string | null;
-      sql: string;
-      reason: string;
-      destructive: string[];
-    };
-
-/** `PendingPrompt` in app/src-tauri/src/mcp/prompts.rs. */
-export interface McpPendingPrompt {
-  id: string;
-  prompt: McpPrompt;
-}
-
-/** The questions MCP tools wait on, oldest first. */
-export function fetchMcpPrompts(): Promise<McpPendingPrompt[]> {
-  return call<McpPendingPrompt[]>('mcp_pending_prompts');
-}
-
-/** Answers a question; false when it no longer waits (timed out or the client left). */
-export function answerMcpPrompt(id: string, approved: boolean): Promise<boolean> {
-  return call<boolean>('mcp_answer_prompt', { id, approved });
 }
 
 /** Projects whose query policy the user approved. */

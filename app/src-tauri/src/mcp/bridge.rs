@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
@@ -31,15 +32,62 @@ use super::{ENDPOINT_FILE, Identity, check_identity, http_client, read_token};
 const NOT_RUNNING: &str = "Varve is not running, or its local MCP server is off. Open Varve, \
 turn on Settings > Local MCP server, and try again.";
 
-type Remote = RunningService<RoleClient, ()>;
+type Remote = RunningService<RoleClient, Forward>;
+
+/// The MCP client on stdio, once it sent a request.
+type Downstream = Arc<std::sync::Mutex<Option<rmcp::Peer<RoleServer>>>>;
+
+/// The bridge's side of the connection to the app: passes the app's
+/// questions for the user (MCP elicitation) on to the client on stdio, which
+/// shows them in its chat. It offers elicitation only when that client does.
+#[derive(Clone)]
+pub struct Forward {
+    downstream: Downstream,
+}
+
+impl Forward {
+    fn client(&self) -> Option<rmcp::Peer<RoleServer>> {
+        self.downstream.lock().ok().and_then(|peer| peer.clone())
+    }
+}
+
+impl rmcp::ClientHandler for Forward {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        let elicitation = self
+            .client()
+            .and_then(|peer| peer.peer_info())
+            .and_then(|info| info.capabilities.elicitation.clone());
+        let mut config = rmcp::model::ClientConfig::default();
+        config.capabilities.elicitation = elicitation;
+        config.client_info = Implementation::new("varve-bridge", env!("CARGO_PKG_VERSION"));
+        config
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, ErrorData> {
+        let Some(client) = self.client() else {
+            return Err(ErrorData::internal_error(
+                "no MCP client is connected to the bridge",
+                None,
+            ));
+        };
+        client
+            .create_elicitation_with_timeout(request, Some(super::ask::ANSWER_TIMEOUT))
+            .await
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+    }
+}
 
 /// The stdio side of the bridge.
 pub struct Bridge {
     dir: PathBuf,
     /// The project folder sent with every request (`--project`).
     project: Option<String>,
-    /// The MCP client's name, from its handshake.
-    client: std::sync::Mutex<Option<String>>,
+    /// The MCP client on stdio, for passing questions on.
+    downstream: Downstream,
     remote: Mutex<Option<Remote>>,
 }
 
@@ -57,21 +105,19 @@ impl Bridge {
         Self {
             dir,
             project,
-            client: std::sync::Mutex::new(None),
+            downstream: Arc::default(),
             remote: Mutex::new(None),
         }
     }
 
-    /// Remembers the client's name from a request's context.
+    /// Remembers the client on stdio from a request's context.
     fn note_client(&self, context: &RequestContext<RoleServer>) {
-        if let Some(info) = context.peer.peer_info()
-            && let Ok(mut client) = self.client.lock()
-        {
-            *client = Some(info.client_info.name.clone());
+        if let Ok(mut downstream) = self.downstream.lock() {
+            *downstream = Some(context.peer.clone());
         }
     }
 
-    /// Headers the app reads: the project and the client's name.
+    /// Headers the app reads: the project.
     fn headers(
         &self,
     ) -> std::collections::HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue> {
@@ -84,12 +130,6 @@ impl Bridge {
                 HeaderName::from_static(super::policy::PROJECT_HEADER),
                 value,
             );
-        }
-        let client = self.client.lock().ok().and_then(|c| c.clone());
-        if let Some(client) = client
-            && let Ok(value) = HeaderValue::from_str(&client)
-        {
-            headers.insert(HeaderName::from_static(super::query::CLIENT_HEADER), value);
         }
         headers
     }
@@ -111,7 +151,10 @@ impl Bridge {
         loop {
             attempt += 1;
             if remote.as_ref().is_none_or(RunningService::is_closed) {
-                *remote = Some(connect(&self.dir, self.headers()).await?);
+                let forward = Forward {
+                    downstream: Arc::clone(&self.downstream),
+                };
+                *remote = Some(connect(&self.dir, self.headers(), forward).await?);
             }
             let Some(peer) = remote.as_ref().map(|running| running.peer().clone()) else {
                 return Err(ErrorData::internal_error(NOT_RUNNING, None));
@@ -150,6 +193,7 @@ impl Bridge {
 async fn connect(
     dir: &Path,
     headers: std::collections::HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+    forward: Forward,
 ) -> Result<Remote, ErrorData> {
     let not_running = || ErrorData::internal_error(NOT_RUNNING, None);
     let url = std::fs::read_to_string(dir.join(ENDPOINT_FILE)).map_err(|_| not_running())?;
@@ -164,7 +208,7 @@ async fn connect(
             .auth_header(token)
             .custom_headers(headers),
     );
-    ().serve(transport).await.map_err(|error| {
+    forward.serve(transport).await.map_err(|error| {
         tracing::debug!(%error, "could not connect to Varve's MCP server");
         not_running()
     })

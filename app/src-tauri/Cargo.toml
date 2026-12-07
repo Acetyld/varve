@@ -40,7 +40,7 @@ tokio = { workspace = true, features = ["time", "net", "io-std"] }
 # The local MCP server (src/mcp): Streamable HTTP on the loopback address,
 # and the client side of the `varve mcp` stdio bridge (plain HTTP to
 # 127.0.0.1, so reqwest needs no TLS).
-rmcp = { version = "3.8.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.8.0", default-features = false, features = ["server", "macros", "elicitation", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
 hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"

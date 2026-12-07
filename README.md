@@ -124,7 +124,7 @@ AI tools such as Claude Code can read and change your folders, connections, save
 claude mcp add --scope user varve -- /Applications/Varve.app/Contents/MacOS/varve mcp
 ```
 
-The server runs inside the app on `127.0.0.1`, needs a token only you can read, refuses web pages, and never hands out passwords. Turn on queries and a project can name its connections in `.varve/mcp.json`: once you approve it in Varve, the client runs reads read-only and writes as the policy says, confirmed in Varve's window where it asks (always on production). Streamable HTTP, Linux and Windows commands, project policies and the tool list are in [docs/mcp.md](docs/mcp.md).
+The server runs inside the app on `127.0.0.1`, needs a token only you can read, refuses web pages, and never hands out passwords. Turn on queries and a project can name its connections in `.varve/mcp.json`: once you approve it in the client's chat, the client runs reads read-only and writes as the policy says, each confirmed by you in that chat where it asks (always on production). Streamable HTTP, Linux and Windows commands, project policies and the tool list are in [docs/mcp.md](docs/mcp.md).
 
 ## 💎 Free and open
 

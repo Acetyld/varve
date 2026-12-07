@@ -4665,49 +4665,8 @@ export const s193 = [
   }
 ] satisfies mcp.McpGrant[];
 
-// mcp_pending_prompts()
-export const s194 = [
-  {
-    "id": "p1",
-    "prompt": {
-      "client": "claude-code",
-      "kind": "project",
-      "policy": {
-        "description": null,
-        "hash": "9f2c",
-        "project": "/Users/me/code/shop",
-        "rules": [
-          {
-            "connectionId": "c1",
-            "connectionName": "Shop dev",
-            "databases": null,
-            "environment": "development",
-            "read": "allow",
-            "write": "allow"
-          }
-        ]
-      }
-    }
-  },
-  {
-    "id": "p2",
-    "prompt": {
-      "client": "claude-code",
-      "connectionId": "c1",
-      "connectionName": "Shop prod",
-      "database": "shop",
-      "destructive": [],
-      "environment": "production",
-      "kind": "statement",
-      "project": "/Users/me/code/shop",
-      "reason": "The project policy asks you to confirm writes.",
-      "sql": "UPDATE orders SET state = 'paid' WHERE id = 7"
-    }
-  }
-] satisfies mcp.McpPendingPrompt[];
-
 // ObjectDetails.composite.pg18
-export const s195 = subsetOf<ddl.ObjectDetails>()({
+export const s194 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "attributes": [
@@ -4737,7 +4696,7 @@ export const s195 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.database.ma123
-export const s196 = subsetOf<ddl.ObjectDetails>()({
+export const s195 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "charset": "utf8mb4",
@@ -4754,7 +4713,7 @@ export const s196 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.database.my97
-export const s197 = subsetOf<ddl.ObjectDetails>()({
+export const s196 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "charset": "utf8mb4",
@@ -4771,7 +4730,7 @@ export const s197 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.domain.pg18
-export const s198 = subsetOf<ddl.ObjectDetails>()({
+export const s197 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "baseType": "integer",
@@ -4800,7 +4759,7 @@ export const s198 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.enum.pg18
-export const s199 = subsetOf<ddl.ObjectDetails>()({
+export const s198 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "kind": "enumType",
@@ -4820,7 +4779,7 @@ export const s199 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.event.ma123
-export const s200 = subsetOf<ddl.ObjectDetails>()({
+export const s199 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -4849,7 +4808,7 @@ export const s200 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.event.my97
-export const s201 = subsetOf<ddl.ObjectDetails>()({
+export const s200 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -4878,7 +4837,7 @@ export const s201 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.function.ma123
-export const s202 = subsetOf<ddl.ObjectDetails>()({
+export const s201 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -4909,7 +4868,7 @@ export const s202 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.function.my97
-export const s203 = subsetOf<ddl.ObjectDetails>()({
+export const s202 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -4940,7 +4899,7 @@ export const s203 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.function.pg18
-export const s204 = subsetOf<ddl.ObjectDetails>()({
+export const s203 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "arguments": [
@@ -4988,7 +4947,7 @@ export const s204 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.matview.pg18
-export const s205 = subsetOf<ddl.ObjectDetails>()({
+export const s204 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": "heap",
@@ -5036,7 +4995,7 @@ export const s205 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.policy.pg18
-export const s206 = subsetOf<ddl.ObjectDetails>()({
+export const s205 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "command": "all",
@@ -5055,7 +5014,7 @@ export const s206 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.procedure.ma123
-export const s207 = subsetOf<ddl.ObjectDetails>()({
+export const s206 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -5086,7 +5045,7 @@ export const s207 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.procedure.my97
-export const s208 = subsetOf<ddl.ObjectDetails>()({
+export const s207 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "altered": null,
@@ -5117,7 +5076,7 @@ export const s208 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.procedure.pg18
-export const s209 = subsetOf<ddl.ObjectDetails>()({
+export const s208 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "arguments": [
@@ -5159,7 +5118,7 @@ export const s209 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.range.pg18
-export const s210 = subsetOf<ddl.ObjectDetails>()({
+export const s209 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "canonical": null,
@@ -5181,7 +5140,7 @@ export const s210 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.rule.pg18
-export const s211 = subsetOf<ddl.ObjectDetails>()({
+export const s210 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "comment": null,
@@ -5197,7 +5156,7 @@ export const s211 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.schema.pg18
-export const s212 = subsetOf<ddl.ObjectDetails>()({
+export const s211 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "comment": null,
@@ -5210,7 +5169,7 @@ export const s212 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.trigger.ma123
-export const s213 = subsetOf<ddl.ObjectDetails>()({
+export const s212 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "actionOrder": 1,
@@ -5233,7 +5192,7 @@ export const s213 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.trigger.my97
-export const s214 = subsetOf<ddl.ObjectDetails>()({
+export const s213 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "actionOrder": 1,
@@ -5256,7 +5215,7 @@ export const s214 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.trigger.pg18
-export const s215 = subsetOf<ddl.ObjectDetails>()({
+export const s214 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "comment": null,
@@ -5284,7 +5243,7 @@ export const s215 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.view.ma123
-export const s216 = subsetOf<ddl.ObjectDetails>()({
+export const s215 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "algorithm": "UNDEFINED",
@@ -5347,7 +5306,7 @@ export const s216 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.view.my97
-export const s217 = subsetOf<ddl.ObjectDetails>()({
+export const s216 = subsetOf<ddl.ObjectDetails>()({
   "engine": "mysql",
   "object": {
     "algorithm": "UNDEFINED",
@@ -5410,7 +5369,7 @@ export const s217 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // ObjectDetails.view.pg18
-export const s218 = subsetOf<ddl.ObjectDetails>()({
+export const s217 = subsetOf<ddl.ObjectDetails>()({
   "engine": "postgres",
   "object": {
     "checkOption": null,
@@ -5476,7 +5435,7 @@ export const s218 = subsetOf<ddl.ObjectDetails>()({
 });
 
 // TableDetails.items.ma106
-export const s219 = subsetOf<grid.TableDetails>()({
+export const s218 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -5729,7 +5688,7 @@ export const s219 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.items.ma123
-export const s220 = subsetOf<grid.TableDetails>()({
+export const s219 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -5982,7 +5941,7 @@ export const s220 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.mem.ma106
-export const s221 = subsetOf<grid.TableDetails>()({
+export const s220 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -6099,7 +6058,7 @@ export const s221 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.mem.ma123
-export const s222 = subsetOf<grid.TableDetails>()({
+export const s221 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -6216,7 +6175,7 @@ export const s222 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.items.my80
-export const s223 = subsetOf<grid.TableDetails>()({
+export const s222 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -6529,7 +6488,7 @@ export const s223 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.items.my97
-export const s224 = subsetOf<grid.TableDetails>()({
+export const s223 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": null,
@@ -6842,7 +6801,7 @@ export const s224 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.mem.my80
-export const s225 = subsetOf<grid.TableDetails>()({
+export const s224 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": "1",
@@ -6959,7 +6918,7 @@ export const s225 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.mem.my97
-export const s226 = subsetOf<grid.TableDetails>()({
+export const s225 = subsetOf<grid.TableDetails>()({
   "engine": "mysql",
   "object": {
     "autoIncrement": "1",
@@ -7076,7 +7035,7 @@ export const s226 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.orders.pg13
-export const s227 = subsetOf<grid.TableDetails>()({
+export const s226 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": "heap",
@@ -7911,7 +7870,7 @@ export const s227 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.orders.pg18
-export const s228 = subsetOf<grid.TableDetails>()({
+export const s227 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": "heap",
@@ -8808,7 +8767,7 @@ export const s228 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.parted.pg13
-export const s229 = subsetOf<grid.TableDetails>()({
+export const s228 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": null,
@@ -8947,7 +8906,7 @@ export const s229 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.parted.pg18
-export const s230 = subsetOf<grid.TableDetails>()({
+export const s229 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": null,
@@ -9086,7 +9045,7 @@ export const s230 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.parted_p1.pg13
-export const s231 = subsetOf<grid.TableDetails>()({
+export const s230 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": "heap",
@@ -9221,7 +9180,7 @@ export const s231 = subsetOf<grid.TableDetails>()({
 });
 
 // TableDetails.parted_p1.pg18
-export const s232 = subsetOf<grid.TableDetails>()({
+export const s231 = subsetOf<grid.TableDetails>()({
   "engine": "postgres",
   "object": {
     "accessMethod": "heap",
@@ -9356,7 +9315,7 @@ export const s232 = subsetOf<grid.TableDetails>()({
 });
 
 // Planned<RedisEditPlan>
-export const s233 = {
+export const s232 = {
   "plan": {
     "checks": [
       "k is a string"
@@ -9375,7 +9334,7 @@ export const s233 = {
 } satisfies redis.Planned<redis.RedisEditPlan>;
 
 // Planned<RedisPlanView>
-export const s234 = {
+export const s233 = {
   "plan": {
     "destructive": true,
     "display": [
@@ -9390,7 +9349,7 @@ export const s234 = {
 } satisfies live.Planned<live.RedisPlanView>;
 
 // Planned<EditPlanView>
-export const s235 = {
+export const s234 = {
   "plan": {
     "destructive": true,
     "shown": [
@@ -9406,7 +9365,7 @@ export const s235 = {
 } satisfies ddl.Planned<ddl.EditPlan>;
 
 // Planned<EditPlanView>.runTime
-export const s236 = {
+export const s235 = {
   "plan": {
     "destructive": false,
     "shown": [
@@ -9428,7 +9387,7 @@ export const s236 = {
 } satisfies ddl.Planned<ddl.EditPlan>;
 
 // EditApplied
-export const s237 = {
+export const s236 = {
   "durationMs": 4,
   "outputs": [
     {
@@ -9448,7 +9407,7 @@ export const s237 = {
 } satisfies ddl.EditApplied;
 
 // DdlApplied
-export const s238 = {
+export const s237 = {
   "collationDatabase": "shop",
   "durationMs": 9,
   "output": {
@@ -9469,7 +9428,7 @@ export const s238 = {
 } satisfies ddl.DdlApplied;
 
 // SessionInfo
-export const s239 = {
+export const s238 = {
   "confirmDestructive": false,
   "connectionId": "c1",
   "database": null,
@@ -9494,7 +9453,7 @@ export const s239 = {
 } satisfies sessions.SessionInfo;
 
 // NotifyState
-export const s240 = {
+export const s239 = {
   "attempt": 2,
   "backendPid": 77,
   "channels": [
@@ -9519,7 +9478,7 @@ export const s240 = {
 } satisfies notify.NotifyState;
 
 // NotifyBatch
-export const s241 = {
+export const s240 = {
   "dropped": 0,
   "listenerId": 2,
   "messages": [
@@ -9537,7 +9496,7 @@ export const s241 = {
 } satisfies notify.NotifyBatch;
 
 // PubSubSubscriptionInfo[]
-export const s242 = [
+export const s241 = [
   {
     "channels": [
       "orders"
@@ -9554,7 +9513,7 @@ export const s242 = [
 ] satisfies redis.PubSubSubscriptionInfo[];
 
 // EditOutcome.applied
-export const s243 = {
+export const s242 = {
   "replies": [
     {
       "t": "text",
@@ -9569,7 +9528,7 @@ export const s243 = {
 } satisfies redis.RedisEditOutcome;
 
 // EditOutcome.conflict
-export const s244 = {
+export const s243 = {
   "edit": 0,
   "message": "changed",
   "reason": "valueChanged",
@@ -9577,7 +9536,7 @@ export const s244 = {
 } satisfies redis.RedisEditOutcome;
 
 // EditOutcome.failed
-export const s245 = {
+export const s244 = {
   "command": 1,
   "error": {
     "code": "OOM",
@@ -9592,7 +9551,7 @@ export const s245 = {
 } satisfies redis.RedisEditOutcome;
 
 // PubSubEvent.batch
-export const s246 = {
+export const s245 = {
   "dropped": 0,
   "kind": "batch",
   "messages": [
@@ -9613,7 +9572,7 @@ export const s246 = {
 } satisfies redis.PubSubEvent;
 
 // PubSubEvent.subscribed
-export const s247 = {
+export const s246 = {
   "count": 1,
   "kind": "subscribed",
   "name": "orders",
@@ -9622,7 +9581,7 @@ export const s247 = {
 } satisfies redis.PubSubEvent;
 
 // PubSubEvent.error
-export const s248 = {
+export const s247 = {
   "code": "NOPERM",
   "kind": "error",
   "message": "NOPERM",
@@ -9632,7 +9591,7 @@ export const s248 = {
 } satisfies redis.PubSubEvent;
 
 // PubSubEvent.reconnecting
-export const s249 = {
+export const s248 = {
   "attempt": 1,
   "kind": "reconnecting",
   "reason": "lost",
@@ -9640,7 +9599,7 @@ export const s249 = {
 } satisfies redis.PubSubEvent;
 
 // PubSubEvent.gap
-export const s250 = {
+export const s249 = {
   "kind": "gap",
   "lostAt": 1,
   "reason": "lost",
@@ -9649,26 +9608,26 @@ export const s250 = {
 } satisfies redis.PubSubEvent;
 
 // PubSubEvent.closed
-export const s251 = {
+export const s250 = {
   "kind": "closed",
   "reason": "unsubscribed",
   "subscriptionId": "sub1"
 } satisfies redis.PubSubEvent;
 
 // CmdError.invalid.0
-export const s252 = {
+export const s251 = {
   "kind": "invalid",
   "message": "bad"
 } satisfies errors.CmdError;
 
 // CmdError.notFound.1
-export const s253 = {
+export const s252 = {
   "kind": "notFound",
   "message": "This plan is no longer available."
 } satisfies errors.CmdError;
 
 // CmdError.session.2
-export const s254 = {
+export const s253 = {
   "error": {
     "error": {
       "code": "23505",
@@ -9685,7 +9644,7 @@ export const s254 = {
 } satisfies errors.CmdError;
 
 // CmdError.session.3
-export const s255 = {
+export const s254 = {
   "error": {
     "kind": "notFound",
     "sessionId": "s1"
@@ -9694,7 +9653,7 @@ export const s255 = {
 } satisfies errors.CmdError;
 
 // CmdError.session.4
-export const s256 = {
+export const s255 = {
   "error": {
     "environment": "production",
     "kind": "confirmationRequired",
@@ -9706,7 +9665,7 @@ export const s256 = {
 } satisfies errors.CmdError;
 
 // CmdError.session.5
-export const s257 = {
+export const s256 = {
   "error": {
     "kind": "openTransaction",
     "message": "open"
@@ -9715,19 +9674,19 @@ export const s257 = {
 } satisfies errors.CmdError;
 
 // CmdError.secretRequired.6
-export const s258 = {
+export const s257 = {
   "kind": "secretRequired",
   "secret": "db_password"
 } satisfies errors.CmdError;
 
 // CmdError.secretRequired.7
-export const s259 = {
+export const s258 = {
   "kind": "secretRequired",
   "secret": "tls_key_passphrase"
 } satisfies errors.CmdError;
 
 // CmdError.session.8
-export const s260 = {
+export const s259 = {
   "error": {
     "error": {
       "code": "tls_key_passphrase_wrong",
@@ -9744,19 +9703,19 @@ export const s260 = {
 } satisfies errors.CmdError;
 
 // CmdError.reconnectRequired.9
-export const s261 = {
+export const s260 = {
   "kind": "reconnectRequired",
   "message": "reconnect"
 } satisfies errors.CmdError;
 
 // CmdError.readOnly.10
-export const s262 = {
+export const s261 = {
   "kind": "readOnly",
   "message": "read only"
 } satisfies errors.CmdError;
 
 // CmdError.catalog.11
-export const s263 = {
+export const s262 = {
   "error": {
     "kind": "unsupported",
     "message": "no"
@@ -9765,7 +9724,7 @@ export const s263 = {
 } satisfies errors.CmdError;
 
 // CmdError.live.12
-export const s264 = {
+export const s263 = {
   "error": {
     "kind": "unsupported",
     "message": "This node is not part of a Galera cluster."
@@ -9774,7 +9733,7 @@ export const s264 = {
 } satisfies errors.CmdError;
 
 // CmdError.internal.13
-export const s265 = {
+export const s264 = {
   "kind": "internal",
   "message": "x"
 } satisfies errors.CmdError;
@@ -9975,7 +9934,6 @@ export const CONTRACT_IDS: readonly string[] = [
   "mcp_status() port taken",
   "mcp_status() off",
   "mcp_project_grants()",
-  "mcp_pending_prompts()",
   "ObjectDetails.composite.pg18",
   "ObjectDetails.database.ma123",
   "ObjectDetails.database.my97",

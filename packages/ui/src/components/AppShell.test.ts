@@ -20,7 +20,6 @@ vi.mock('../composables/useExternalChanges', () => ({ installExternalChanges: ()
 // The real children pull in the whole workspace; the shell only needs something in their place.
 vi.mock('./sidebar/WorkspaceTree.vue', () => ({ default: { name: 'WorkspaceTree', template: '<div class="tree-stub" />' } }));
 vi.mock('./StatusBar.vue', () => ({ default: { name: 'StatusBar', template: '<footer />' } }));
-vi.mock('./dialogs/McpPromptDialog.vue', () => ({ default: { name: 'McpPromptDialog', template: '<div />' } }));
 vi.mock('./dialogs/DialogHost.vue', () => ({ default: { name: 'DialogHost', template: '<i />' } }));
 vi.mock('./dialogs/UpdateDialog.vue', () => ({ default: { name: 'UpdateDialog', template: '<i />' } }));
 vi.mock('./common/ToastHost.vue', () => ({ default: { name: 'ToastHost', template: '<i />' } }));
