@@ -1335,6 +1335,8 @@ fn pg18_port() -> u16 {
 struct ChatUser {
     answers: Mutex<Vec<bool>>,
     asked: Mutex<Vec<String>>,
+    /// How long the user takes to answer.
+    thinks: Mutex<std::time::Duration>,
 }
 
 /// A chat client whose user is a [`ChatUser`].
@@ -1365,6 +1367,8 @@ impl rmcp::ClientHandler for ChatClient {
         if let Ok(mut asked) = self.0.asked.lock() {
             asked.push(message.clone());
         }
+        let thinks = self.0.thinks.lock().map(|t| *t).unwrap_or_default();
+        tokio::time::sleep(thinks).await;
         let yes = self
             .0
             .answers
@@ -1845,5 +1849,40 @@ async fn a_client_that_cannot_ask_gets_no_approval() -> TestResult {
     let refused = fails(&mute, "get_project_access", json!({})).await?;
     assert!(refused.contains("cannot ask you"), "{refused}");
     assert!(mcp::policy::list_grants(&f.services.store)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn calls_at_once_share_one_question() -> TestResult {
+    let f = fixture("q-once")?;
+    f.allow_queries()?;
+    f.pg_connection("Shop", "development")?;
+    let project = f.project(
+        "shop",
+        &json!({ "connections": [{ "connection": "Shop" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = f.project_client(&running.url(), &token, &project).await?;
+    *f.user.thinks.lock().map_err(|_| "poisoned")? = std::time::Duration::from_millis(300);
+
+    // Declined: the call that waited gets the same no, without a question.
+    f.answer(&[false])?;
+    let (a, b) = tokio::join!(
+        fails(&c, "get_project_access", json!({})),
+        fails(&c, "get_project_access", json!({}))
+    );
+    assert!(a?.contains("did not approve"));
+    assert!(b?.contains("did not approve"));
+    assert_eq!(f.asked()?.len(), 1);
+
+    // Approved: both calls go ahead on one answer.
+    f.answer(&[true])?;
+    let (a, b) = tokio::join!(
+        ok(&c, "get_project_access", json!({})),
+        ok(&c, "get_project_access", json!({}))
+    );
+    a?;
+    b?;
+    assert_eq!(f.asked()?.len(), 2);
     Ok(())
 }

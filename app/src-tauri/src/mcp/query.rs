@@ -55,6 +55,27 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 #[derive(Debug, Default)]
 pub struct McpSessions {
     open: tokio::sync::Mutex<HashMap<SessionKey, Arc<Slot>>>,
+    /// One question at a time per project: calls that arrive together
+    /// (a client may run tools in parallel) wait for the first answer
+    /// instead of asking again.
+    approvals: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Answered>>>>,
+}
+
+/// The last answer to a project's approval question.
+#[derive(Debug, Default)]
+struct Answered {
+    /// The policy hash the user declined last time, if they declined.
+    declined: Option<String>,
+}
+
+impl McpSessions {
+    fn approval_lock(&self, project: &str) -> Arc<tokio::sync::Mutex<Answered>> {
+        let mut approvals = self
+            .approvals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(approvals.entry(project.to_string()).or_default())
+    }
 }
 
 /// One session per project, connection, database and mode: no session
@@ -182,17 +203,40 @@ impl VarveTools {
         {
             return Ok(grant);
         }
+        let declined = || CmdError::Invalid {
+            message: format!("The user did not approve the policy of {}.", policy.project),
+        };
+        // Wait for a question about this project that is already open, then
+        // use its answer rather than asking again.
+        let lock = self.sessions.approval_lock(&policy.project);
+        let mut answered = if let Ok(free) = lock.try_lock() {
+            free
+        } else {
+            let answered = lock.lock().await;
+            if answered.declined.as_deref() == Some(policy.hash.as_str()) {
+                return Err(declined());
+            }
+            let services = Arc::clone(&self.services);
+            let project = policy.project.clone();
+            let grant =
+                run_blocking(move || Ok(policy::load_grant(&services.store, &project)?)).await?;
+            if let Some(grant) = grant
+                && grant.covers(&policy)
+            {
+                return Ok(grant);
+            }
+            answered
+        };
         let approved = ask_user(
             &ctx.peer,
             &Prompt::Project {
                 policy: policy.clone(),
             },
         )
-        .await?;
-        if !approved {
-            return Err(CmdError::Invalid {
-                message: format!("The user did not approve the policy of {}.", policy.project),
-            });
+        .await;
+        answered.declined = matches!(approved, Ok(false)).then(|| policy.hash.clone());
+        if !approved? {
+            return Err(declined());
         }
         let grant = Grant {
             policy,
