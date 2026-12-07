@@ -25,7 +25,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, schemars, tool, tool_router};
 use serde::{Deserialize, Serialize};
 use varve_core::Engine;
-use varve_driver::{Dialect, ExecOutput, StatementResult, Value, read_only_violation};
+use varve_driver::{Dialect, ExecOutput, StatementResult, Value, classify, read_only_violation};
 use varve_records::{ConnectionProfile, Environment};
 
 use super::policy::{self, Access, Grant, PROJECT_HEADER, ProjectPolicy, Rule};
@@ -238,7 +238,13 @@ impl VarveTools {
                 });
             }
         };
-        let read = read_only_violation(&p.sql, dialect).is_none();
+        // A read changes nothing and leaves read-only mode alone. It still
+        // runs on a read-only session: the classifier picks the path, the
+        // session and the server enforce it.
+        let kinds = classify(&p.sql, dialect);
+        let read = !kinds.is_empty()
+            && kinds.iter().all(|kind| !kind.writes())
+            && read_only_violation(&p.sql, dialect).is_none();
         let access = if read { rule.read } else { rule.write };
         let reason = if read { "read" } else { "write" };
         if access == Access::Deny {

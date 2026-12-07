@@ -1327,3 +1327,352 @@ async fn a_second_varve_leaves_the_first_ones_server_alone() -> TestResult {
     first.stop().await;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Queries under a project policy (`mcp::policy`, `mcp::query`).
+//
+// The tests marked ignored need PostgreSQL 18 from `dev/docker-compose.yml`
+// (profile latest) on `VARVE_SERVICES_PG18_PORT` (54318):
+// `cargo test -p varve-app --test mcp -- --include-ignored`.
+// ---------------------------------------------------------------------------
+
+fn pg18_port() -> u16 {
+    std::env::var("VARVE_SERVICES_PG18_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(54318)
+}
+
+/// A client that says it works in `project`.
+async fn project_client(
+    url: &str,
+    token: &str,
+    project: &std::path::Path,
+) -> Result<Client, Box<dyn std::error::Error>> {
+    let mut headers = std::collections::HashMap::new();
+    headers.insert(
+        reqwest::header::HeaderName::from_static(mcp::policy::PROJECT_HEADER),
+        reqwest::header::HeaderValue::from_str(&project.to_string_lossy())?,
+    );
+    let transport = StreamableHttpClientTransport::with_client(
+        mcp::http_client()?,
+        StreamableHttpClientTransportConfig::with_uri(url.to_string())
+            .auth_header(token.to_string())
+            .custom_headers(headers),
+    );
+    Ok(().serve(transport).await?)
+}
+
+impl Fixture {
+    /// Turns queries on, as the user does in Settings.
+    fn allow_queries(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let mut settings = varve_app::settings::load_mcp(&self.services.store)?;
+        settings.queries = true;
+        varve_app::settings::save_mcp(&self.services.store, &settings)?;
+        Ok(())
+    }
+
+    /// A project folder with `policy` as its `.varve/mcp.json`.
+    fn project(&self, name: &str, policy: &Value) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let dir = self.dir.join(name);
+        write_policy(&dir, policy)?;
+        Ok(dir.canonicalize()?)
+    }
+
+    /// The window's next answers.
+    fn answer(&self, answers: &[bool]) -> Result<(), Box<dyn std::error::Error>> {
+        *self.host.answers.lock().map_err(|_| "poisoned")? = answers.to_vec();
+        Ok(())
+    }
+
+    fn asked(&self) -> Result<Vec<Prompt>, Box<dyn std::error::Error>> {
+        Ok(self.host.asked.lock().map_err(|_| "poisoned")?.clone())
+    }
+
+    /// A PostgreSQL 18 connection with its password saved.
+    fn pg_connection(
+        &self,
+        name: &str,
+        environment: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let input: varve_records::ConnectionInput = serde_json::from_value(json!({
+            "name": name,
+            "engine": "postgres",
+            "host": "127.0.0.1",
+            "port": pg18_port(),
+            "database": "varve",
+            "username": "varve",
+            "environment": environment,
+        }))?;
+        let profile = self.services.create_connection(&input)?;
+        self.services.save_secret(
+            &profile.id,
+            SecretKindName::DbPassword,
+            serde_json::from_value(json!("varve_dev"))?,
+        )?;
+        Ok(profile.id)
+    }
+
+    /// Runs `sql` as the user would in an editor tab.
+    async fn admin_sql(&self, id: &str, sql: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let info = self.services.open_session(id, None, None, None).await?;
+        self.services.execute(&info.id, sql, true, None).await?;
+        self.services.close_session(&info.id).await?;
+        Ok(())
+    }
+}
+
+fn write_policy(dir: &std::path::Path, policy: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir.join(".varve"))?;
+    std::fs::write(
+        dir.join(".varve/mcp.json"),
+        serde_json::to_vec_pretty(policy)?,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn queries_need_the_setting_and_a_project() -> TestResult {
+    let f = fixture("q-setting")?;
+    let (running, token) = f.serve().await?;
+    let plain = client(&running.url(), &token).await?;
+    let args = json!({ "connection": "x", "sql": "SELECT 1" });
+
+    let off = fails(&plain, "run_query", args.clone()).await?;
+    assert!(off.contains("Queries through MCP are off"), "{off}");
+
+    f.allow_queries()?;
+    let no_project = fails(&plain, "run_query", args).await?;
+    assert!(no_project.contains("No project"), "{no_project}");
+    assert!(f.asked()?.is_empty(), "nothing was asked");
+
+    // The MCP settings tool cannot turn queries on.
+    let refused = call(
+        &plain,
+        "update_settings",
+        json!({ "mcp": { "queries": true } }),
+    )
+    .await?;
+    assert_eq!(refused.is_error, Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_policy_counts_only_once_the_user_approved_it() -> TestResult {
+    let f = fixture("q-approve")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Shop", "development")?;
+    let project = f.project(
+        "shop",
+        &json!({ "connections": [{ "connection": "Shop", "write": "confirm" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+
+    // Declined in the window.
+    f.answer(&[false])?;
+    let declined = fails(&c, "get_project_access", json!({})).await?;
+    assert!(declined.contains("did not approve"), "{declined}");
+    assert!(mcp::policy::list_grants(&f.services.store)?.is_empty());
+
+    // Approved: bound to the connection id.
+    f.answer(&[true])?;
+    let access = ok(&c, "get_project_access", json!({})).await?;
+    assert_eq!(access["rules"][0]["connectionId"], id.as_str());
+    assert_eq!(access["rules"][0]["read"], "allow");
+    assert_eq!(access["rules"][0]["write"], "confirm");
+    assert_eq!(f.asked()?.len(), 2);
+
+    // Approved once: not asked again.
+    ok(&c, "get_project_access", json!({})).await?;
+    assert_eq!(f.asked()?.len(), 2);
+
+    // An edited file (the client can write it) asks again.
+    write_policy(
+        &project,
+        &json!({ "connections": [{ "connection": "Shop", "write": "allow" }] }),
+    )?;
+    f.answer(&[false])?;
+    fails(&c, "get_project_access", json!({})).await?;
+    assert_eq!(f.asked()?.len(), 3);
+
+    // Revoked in Settings: asked again.
+    f.answer(&[true])?;
+    ok(&c, "get_project_access", json!({})).await?;
+    assert!(mcp::policy::revoke_grant(
+        &f.services.store,
+        &project.to_string_lossy()
+    )?);
+    f.answer(&[false])?;
+    fails(&c, "get_project_access", json!({})).await?;
+    assert_eq!(f.asked()?.len(), 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renamed_connection_does_not_inherit_a_grant() -> TestResult {
+    let f = fixture("q-rename")?;
+    f.allow_queries()?;
+    let first = f.pg_connection("Shop", "development")?;
+    let project = f.project(
+        "shop",
+        &json!({ "connections": [{ "connection": "Shop" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+    f.answer(&[true])?;
+    ok(&c, "get_project_access", json!({})).await?;
+
+    // The client renames the approved connection and gives its name to
+    // another one.
+    ok(
+        &c,
+        "update_connection",
+        json!({ "id": first, "changes": { "name": "Shop old" } }),
+    )
+    .await?;
+    let other = f.pg_connection("Shop", "production")?;
+    f.answer(&[false])?;
+    fails(&c, "get_project_access", json!({})).await?;
+    let asked = f.asked()?;
+    let Some(Prompt::Project { policy, .. }) = asked.last() else {
+        return Err("the user was not asked".into());
+    };
+    assert_eq!(policy.rules[0].connection_id, other);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_policy_cannot_loosen_the_profile() -> TestResult {
+    let f = fixture("q-loosen")?;
+    f.allow_queries()?;
+    f.pg_connection("Prod", "production")?;
+    let project = f.project(
+        "p",
+        &json!({ "connections": [{ "connection": "Prod", "write": "allow" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+    f.answer(&[true])?;
+    let access = ok(&c, "get_project_access", json!({})).await?;
+    assert_eq!(access["rules"][0]["write"], "confirm");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev database matrix (profile latest)"]
+async fn reads_run_read_only_and_writes_are_refused() -> TestResult {
+    let f = fixture("q-read")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Shop", "development")?;
+    f.admin_sql(
+        &id,
+        "DROP TABLE IF EXISTS mcp_read; CREATE TABLE mcp_read (n int); INSERT INTO mcp_read VALUES (1), (2);
+         DROP SEQUENCE IF EXISTS mcp_seq; CREATE SEQUENCE mcp_seq;",
+    )
+    .await?;
+    let project = f.project(
+        "shop",
+        &json!({ "connections": [{ "connection": "Shop", "read": "allow", "write": "deny" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+    f.answer(&[true])?;
+
+    let read = ok(
+        &c,
+        "run_query",
+        json!({ "connection": "Shop", "sql": "SELECT n FROM mcp_read ORDER BY n" }),
+    )
+    .await?;
+    assert_eq!(read["mode"], "read-only");
+    assert_eq!(read["results"][0]["rows"], json!([["1"], ["2"]]));
+
+    for sql in [
+        "DELETE FROM mcp_read",
+        "SET default_transaction_read_only = off; DELETE FROM mcp_read",
+        "WITH d AS (DELETE FROM mcp_read RETURNING *) SELECT * FROM d",
+        "SELECT set_config('default_transaction_read_only', 'off', false)",
+        // Looks like a read; the read-only session refuses it.
+        "SELECT nextval('mcp_seq')",
+    ] {
+        let refused = fails(&c, "run_query", json!({ "connection": "Shop", "sql": sql })).await?;
+        assert!(!refused.is_empty(), "{sql}");
+    }
+    let still = ok(
+        &c,
+        "run_query",
+        json!({ "connection": "Shop", "sql": "SELECT count(*) AS n FROM mcp_read" }),
+    )
+    .await?;
+    assert_eq!(still["results"][0]["rows"], json!([["2"]]));
+    // Only the policy was asked about.
+    assert_eq!(f.asked()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev database matrix (profile latest)"]
+async fn writes_wait_for_the_window() -> TestResult {
+    let f = fixture("q-write")?;
+    f.allow_queries()?;
+    let id = f.pg_connection("Prod", "production")?;
+    f.admin_sql(
+        &id,
+        "DROP TABLE IF EXISTS mcp_write; CREATE TABLE mcp_write (n int);",
+    )
+    .await?;
+    let project = f.project(
+        "p",
+        &json!({ "connections": [{ "connection": "Prod", "write": "allow" }] }),
+    )?;
+    let (running, token) = f.serve().await?;
+    let c = project_client(&running.url(), &token, &project).await?;
+    let insert = json!({ "connection": "Prod", "sql": "INSERT INTO mcp_write VALUES (7)" });
+    let count = json!({ "connection": "Prod", "sql": "SELECT count(*) FROM mcp_write" });
+
+    // Policy approved, statement declined: nothing ran.
+    f.answer(&[true, false])?;
+    let declined = fails(&c, "run_query", insert.clone()).await?;
+    assert!(declined.contains("did not confirm"), "{declined}");
+    assert_eq!(
+        ok(&c, "run_query", count.clone()).await?["results"][0]["rows"],
+        json!([["0"]])
+    );
+
+    // Confirmed: it ran, and the window saw the exact SQL.
+    f.answer(&[true])?;
+    let done = ok(&c, "run_query", insert).await?;
+    assert_eq!(done["mode"], "read-write");
+    assert_eq!(
+        ok(&c, "run_query", count.clone()).await?["results"][0]["rows"],
+        json!([["1"]])
+    );
+    let asked = f.asked()?;
+    let Some(Prompt::Statement {
+        sql, environment, ..
+    }) = asked.last()
+    else {
+        return Err("the statement was not confirmed in the window".into());
+    };
+    assert_eq!(sql, "INSERT INTO mcp_write VALUES (7)");
+    assert_eq!(*environment, varve_records::Environment::Production);
+
+    // A transaction left open is rolled back.
+    f.answer(&[true])?;
+    let open = ok(
+        &c,
+        "run_query",
+        json!({ "connection": "Prod", "sql": "BEGIN; INSERT INTO mcp_write VALUES (8)" }),
+    )
+    .await?;
+    assert!(
+        open["note"].as_str().unwrap_or("").contains("rolled back"),
+        "{open}"
+    );
+    assert_eq!(
+        ok(&c, "run_query", count).await?["results"][0]["rows"],
+        json!([["1"]])
+    );
+    Ok(())
+}
